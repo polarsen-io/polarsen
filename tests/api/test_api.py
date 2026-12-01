@@ -1,5 +1,6 @@
 import json
 from http import HTTPStatus
+from typing import LiteralString, cast
 
 import pytest
 from tracktolib.pg_sync import insert_many, fetch_one
@@ -118,7 +119,8 @@ class TestUsers:
         resp_data = resp.json()
 
         fields = list(payload.keys())
-        fields_str = ", ".join(fields)
+        # Keys come from the test payloads, not user input
+        fields_str = cast(LiteralString, ", ".join(fields))
 
         # Verify user was created in database
         user_in_db = fetch_one(engine, f"SELECT {fields_str} from general.users WHERE id = %s", resp_data["id"])

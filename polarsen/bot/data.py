@@ -68,16 +68,17 @@ class User:
 
     @property
     def data(self) -> models.NewUser:
-        meta = {}
+        meta: models.UserMeta = {}
         if self.selected_chat_id is not None:
             meta["selected_chat_id"] = self.selected_chat_id
         if self.selected_model is not None:
             meta["selected_model"] = self.selected_model
+        api_keys: dict[str, str] = {k: v for k, v in self.api_keys.items()}
         return {
             "telegram_id": f"user{self.telegram_id}",
             "first_name": self.first_name,
             "last_name": self.last_name,
-            "api_keys": self.api_keys,  # type: ignore
+            "api_keys": api_keys,
             "meta": meta,
         }
 
@@ -165,7 +166,7 @@ _AskQuestionAdapter = TypeAdapter(models.AskQuestion)
 
 
 async def ask_question(chat_id: int, question: str, model: str, api_key: str, user_id: int) -> models.AskQuestion:
-    params = {"question": question, "model": model, "api_key": api_key, "user_id": user_id}
+    params = {"question": question, "model": model, "api_key": api_key, "user_id": str(user_id)}
     async with AsyncSession() as session:
         resp = await session.get(f"{API_URI}/chats/{chat_id}/ask", params=params)
     return _AskQuestionAdapter.validate_python(_check_response(resp))

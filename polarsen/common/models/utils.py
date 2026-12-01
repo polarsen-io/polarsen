@@ -140,6 +140,8 @@ def retry_async(
         exceptions = (exceptions,)
 
     def decorator(func: Callable) -> Callable:
+        func_name = getattr(func, "__name__", repr(func))
+
         @functools.wraps(func)
         async def wrapper(*args, **kwargs) -> Any:
             last_exception = None
@@ -153,7 +155,7 @@ def retry_async(
 
                     if attempt == max_attempts:
                         logs.error(
-                            f"Function {func.__name__} failed after {max_attempts} attempts. "
+                            f"Function {func_name} failed after {max_attempts} attempts. "
                             f"Final error: {type(e).__name__}: {e}"
                         )
                         if reraise_on_final_attempt:
@@ -164,14 +166,14 @@ def retry_async(
                     if isinstance(e, TooManyRequestsError):
                         actual_delay = e.retry_delay * (0.5 + random.random() if jitter else 1)
                         logs.debug(
-                            f"Function {func.__name__} received TooManyRequestsError on attempt {attempt}/{max_attempts}. "
+                            f"Function {func_name} received TooManyRequestsError on attempt {attempt}/{max_attempts}. "
                             f"Retrying in {actual_delay:.2f} seconds..."
                         )
                         _backoff_factor = None
                     else:
                         actual_delay = current_delay * (0.5 + random.random() if jitter else 1)
                         logs.warning(
-                            f"Function {func.__name__} failed on attempt {attempt}/{max_attempts}. "
+                            f"Function {func_name} failed on attempt {attempt}/{max_attempts}. "
                             f"Error: {type(e).__name__}: {e}. "
                             f"Retrying in {actual_delay:.2f} seconds..."
                         )
@@ -187,7 +189,7 @@ def retry_async(
                         current_delay *= _backoff_factor
                 except Exception as e:
                     # Non-retryable exception
-                    logs.error(f"Function {func.__name__} failed with non-retryable exception: {type(e).__name__}: {e}")
+                    logs.error(f"Function {func_name} failed with non-retryable exception: {type(e).__name__}: {e}")
                     raise
 
             # This should never be reached, but just in case
