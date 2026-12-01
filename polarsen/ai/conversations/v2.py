@@ -125,6 +125,7 @@ async def _fetch_mistral_segmentation(
         SystemMessageTypedDict,
         UserMessageTypedDict,
         ChatCompletionRequestTypedDict,
+        ChatCompletionRequestMessageTypedDict,
     )
 
     _messages = "[MESSAGES]" + json.dumps(messages) + "[/MESSAGES]"
@@ -132,7 +133,7 @@ async def _fetch_mistral_segmentation(
 
     _response_format = ResponseFormatTypedDict(type=response_format)
     if model_name is not None:
-        req_messages = [
+        req_messages: list[ChatCompletionRequestMessageTypedDict] = [
             SystemMessageTypedDict(content=_PROMPT.format(lang=lang, nb_min_messages=NB_MIN_MESSAGES), role="system"),
             UserMessageTypedDict(content=_messages, role="user"),
             UserMessageTypedDict(content=_users, role="user"),
@@ -149,7 +150,7 @@ async def _fetch_mistral_segmentation(
     elif agent_id is not None:
         req_messages = [mistral_models.UserMessage(content=_messages), mistral_models.UserMessage(content=_users)]
         request = mistral_models.AgentsCompletionRequestTypedDict(
-            messages=req_messages,  # type: ignore
+            messages=req_messages,
             agent_id=agent_id,
             response_format=_response_format,
             random_seed=random_seed,

@@ -7,11 +7,9 @@ import niquests
 if TYPE_CHECKING:
     from mistralai.client.models import (
         AgentsCompletionRequestTypedDict,
-        EmbeddingRequestTypedDict,
         ChatCompletionRequestTypedDict,
     )
 else:
-    EmbeddingRequestTypedDict = dict
     ChatCompletionRequestTypedDict = dict
     AgentsCompletionRequestTypedDict = dict
 
@@ -73,10 +71,7 @@ async def fetch_embeddings(
     inputs: str | list[str],
     model_name: str = "mistral-embed",
 ) -> tuple[list[list[float]], UsageToken]:
-    request = EmbeddingRequestTypedDict(
-        model=model_name,
-        input=inputs,  # pyright: ignore[reportCallIssue]
-    )
+    request = {"model": model_name, "input": inputs}
 
     response = await session.post(
         "https://api.mistral.ai/v1/embeddings",

@@ -12,7 +12,7 @@ license = "FSL-1.1-ALv2"
 
 [dependency-groups]
 dev = [
-    "pyright>=1.1.414",
+    "ty>=1.0.0",
     "pytest>=9.2.0",
     "ruff>=0.17.3",
     "datamodel-code-generator>=0.87.0",
@@ -21,7 +21,7 @@ dev = [
     "pytest-cov>=7.1.0",
     "minio>=7.2.20",
     "faker>=40.44.0",
-    "tracktolib>=1.4.0",
+    "tracktolib>=1.4.1",
     "pre-commit>=4.7.0",
     {include-group = "default"},
     {include-group = "llms"},
@@ -35,7 +35,7 @@ default = [
     "asyncpg>=0.32.0",
     "piou>=0.38.2",
     "niquests>=3.21.2",
-    "tracktolib>=1.4.0",
+    "tracktolib>=1.4.1",
     "urllib3-future>=2.25.905",
 ]
 
@@ -72,12 +72,11 @@ cli = [
     "sentry-sdk>=2.73.0",
 ]
 
-[tool.pyright]
+[tool.ty.src]
 include = ["polarsen", "tests"]
-exclude = []
 
-pythonVersion = "3.13"
-pythonPlatform = "Linux"
+[tool.ty.environment]
+python-version = "3.13"
 
 [tool.pytest.ini_options]
 addopts = "--cov=polarsen -s -q -x --no-cov-on-fail"
