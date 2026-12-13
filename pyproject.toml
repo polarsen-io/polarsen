@@ -76,7 +76,7 @@ cli = [
 include = ["polarsen", "tests"]
 
 [tool.ty.environment]
-python-version = "3.13"
+python-version = "3.15"
 
 [tool.pytest.ini_options]
 addopts = "--cov=polarsen -s -q -x --no-cov-on-fail"
