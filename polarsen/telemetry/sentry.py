@@ -16,8 +16,7 @@ def init_sentry():
     if sentry_sdk is not None and os.getenv("SENTRY_DSN"):
         sentry_sdk.init(
             dsn=os.getenv("SENTRY_DSN"),
-            # Add data like request headers and IP for users,
-            # see https://docs.sentry.io/platforms/python/data-management/data-collected/ for more info
-            send_default_pii=True,
+            # see https://docs.sentry.io/platforms/python/configuration/options/#data_collection
+            data_collection={"user_info": True},
         )
         capture_exception = _capture_exception
