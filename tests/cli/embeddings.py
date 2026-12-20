@@ -93,3 +93,43 @@ def test_embeddings_listener(loop, engine, monkeypatch, seed, group_meta, error,
     assert mock_fn.await_count == expected_calls
     groups = fetch_all(engine, "SELECT meta FROM ai.message_groups ORDER BY id")
     assert [g["meta"]["embeddings_status"] if g["meta"] else None for g in groups] == expected_statuses
+
+
+def test_gen_groups_embeddings_mixed_users(monkeypatch):
+    """Regression: interleaved multi-user batches group by user_id and map each group to its own embedding."""
+    import asyncio
+    from typing import cast
+    import asyncpg
+    import niquests
+    from polarsen.ai.embeddings import EmbeddingGroup, gen_groups_embeddings
+
+    saved: list[tuple[int, list[float]]] = []
+    request_users: list[int] = []
+
+    async def fake_fetch(_session, inputs):
+        return [[float(i)] * 4 for i in range(len(inputs))], {"total": 1, "input": 1, "output": 0}
+
+    async def fake_bulk_save(_conn, embeddings):
+        saved.extend((e.group_id, e.embedding) for e in embeddings)
+
+    async def fake_req_save(self, _conn):
+        request_users.append(self.user_id)
+
+    monkeypatch.setattr("polarsen.ai.embeddings.setup_session_model", lambda **_kw: ("mistral", "mistral-embed", None))
+    monkeypatch.setattr("polarsen.ai.embeddings.mistral.fetch_embeddings", fake_fetch)
+    monkeypatch.setattr("polarsen.ai.embeddings.MistralGroupEmbeddings.bulk_save", staticmethod(fake_bulk_save))
+    monkeypatch.setattr("polarsen.ai.embeddings.Requests.save", fake_req_save)
+
+    groups: list[EmbeddingGroup] = [
+        {"id": 10, "title": "a", "summary": "s", "messages": ["m1"], "user_id": 1},
+        {"id": 20, "title": "b", "summary": "s", "messages": ["m2"], "user_id": 2},
+        {"id": 30, "title": "c", "summary": "s", "messages": ["m3"], "user_id": 1},
+    ]
+
+    async def _run():
+        async with niquests.AsyncSession() as session:
+            await gen_groups_embeddings(cast(asyncpg.Connection, unittest.mock.MagicMock()), session, groups)
+
+    asyncio.run(_run())
+    assert [gid for gid, _ in saved] == [10, 30, 20]
+    assert request_users == [1, 2]
