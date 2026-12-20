@@ -3,7 +3,7 @@ from __future__ import annotations
 import datetime as dt
 from typing import TypedDict, Literal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, field_validator
 
 from polarsen.common.utils import AISource
 from .data import UserMeta
@@ -18,6 +18,19 @@ class NewUser(BaseModel):
     meta: UserMeta | None = None
     api_keys: dict[AISource, str] | None = None
     # password: str
+
+    @field_validator("api_keys")
+    @classmethod
+    def _validate_api_keys(cls, value: dict[AISource, str] | None) -> dict[AISource, str] | None:
+        if value is None:
+            return None
+        cleaned: dict[AISource, str] = {}
+        for provider, key in value.items():
+            stripped = key.strip()
+            if any(ord(c) < 0x20 or ord(c) == 0x7F for c in stripped):
+                raise ValueError(f"Invalid control character in API key for {provider}")
+            cleaned[provider] = stripped
+        return cleaned
 
 
 class Chat(TypedDict):

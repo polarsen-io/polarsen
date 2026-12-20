@@ -4,6 +4,7 @@ from enum import Enum
 import asyncpg
 from pydantic import TypeAdapter
 
+from polarsen.db.crypto import decrypt_api_keys
 from .models import Chat, User, ChatUpload
 
 __all__ = (
@@ -142,6 +143,7 @@ async def get_user(conn: asyncpg.Connection, telegram_id: str) -> User | None:
     return _UserTypeAdapter.validate_python(
         {
             **dict(user),
+            "api_keys": decrypt_api_keys(user["api_keys"]),
             "chats": chats,
             "uploads": uploads,
         }

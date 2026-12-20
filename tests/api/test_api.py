@@ -2,10 +2,15 @@ import re
 from http import HTTPStatus
 from typing import LiteralString, cast
 
+from cryptography.fernet import Fernet
 import pytest
 from tracktolib.pg_sync import fetch_one, insert_many
 
+from polarsen.cli.db import rotate_user_api_keys
+from polarsen.db.crypto import ENC_PREFIX, decrypt_secret, encrypt_secret, is_encrypted
+from polarsen.pg import get_conn
 from tests.api.conftest import USERS
+from tests.conftest import PG_URL
 from tests.data.db import gen_chat_upload, gen_user, load_chat_types
 from tests.utils import generate_large_file
 
@@ -110,7 +115,57 @@ class TestUsers:
         fields_str = cast(LiteralString, ", ".join(payload.keys()))
         user_in_db = fetch_one(engine, f"SELECT {fields_str} from general.users WHERE id = %s", resp.json()["id"])
         assert user_in_db is not None
-        assert payload == dict(user_in_db)
+        db_row = dict(user_in_db)
+        if "api_keys" in payload:
+            stored_keys = db_row.pop("api_keys")
+            expected_keys = payload["api_keys"]
+            assert stored_keys is not None
+            for provider, plaintext in expected_keys.items():
+                assert stored_keys[provider] != plaintext
+                assert stored_keys[provider].startswith(ENC_PREFIX)
+                assert is_encrypted(stored_keys[provider])
+            assert resp.json()["api_keys"] == expected_keys
+            assert {k: v for k, v in payload.items() if k != "api_keys"} == db_row
+            # Updating the user without api_keys must preserve existing stored keys
+            keep_resp = client.post("/users", json={"telegram_id": payload["telegram_id"], "first_name": "Updated"})
+            assert keep_resp.status_code == HTTPStatus.OK, keep_resp.text
+            assert keep_resp.json()["api_keys"] == expected_keys
+        else:
+            assert payload == db_row
+
+    def test_rejects_control_char_api_key(self, client):
+        resp = client.post("/users", json={"telegram_id": "bad-key-user", "api_keys": {"openai": "sk-bad\nkey"}})
+        assert resp.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+
+    def test_rotate_user_api_keys(self, engine, loop, monkeypatch):
+        old_key = Fernet.generate_key().decode("ascii")
+        new_key = Fernet.generate_key().decode("ascii")
+        monkeypatch.setenv("POLARSEN_KMS_KEY", old_key)
+        users = [
+            gen_user(telegram_id="rot-plain", api_keys={"openai": "sk-legacy"}),
+            gen_user(telegram_id="rot-enc", api_keys={"gemini": encrypt_secret("sk-old")}),
+            gen_user(telegram_id="rot-none", api_keys=None),
+        ]
+        with engine.cursor() as cur:
+            insert_many(cur, "general.users", users)
+        engine.commit()
+
+        monkeypatch.setenv("POLARSEN_KMS_KEY", f"{new_key},{old_key}")
+
+        async def _rotate():
+            async with get_conn(PG_URL) as conn:
+                async with conn.transaction():
+                    return await rotate_user_api_keys(conn)
+
+        assert loop.run_until_complete(_rotate()) == 2
+
+        monkeypatch.setenv("POLARSEN_KMS_KEY", new_key)
+        plain_row = fetch_one(engine, "SELECT api_keys FROM general.users WHERE id = %s", users[0]["id"])
+        enc_row = fetch_one(engine, "SELECT api_keys FROM general.users WHERE id = %s", users[1]["id"])
+        assert plain_row is not None and enc_row is not None
+        assert plain_row["api_keys"]["openai"].startswith(ENC_PREFIX)
+        assert decrypt_secret(plain_row["api_keys"]["openai"]) == "sk-legacy"
+        assert decrypt_secret(enc_row["api_keys"]["gemini"]) == "sk-old"
 
     @pytest.mark.parametrize(
         "with_upload",

@@ -1,6 +1,6 @@
 import asyncio
 from pathlib import Path
-from typing import cast
+from typing import TypedDict, cast
 import os
 
 import asyncpg
@@ -12,6 +12,7 @@ from polarsen.ai.conversations import v2
 from polarsen.ai.embeddings import gen_groups_embeddings, DEFAULT_EMBEDDING_MODEL, EmbeddingGroup, EmbeddingGroupAdapter
 from polarsen.common.utils import get_source_from_model, AISource
 from polarsen.db import DbChat, MessageGroup, MistralGroupEmbeddings
+from polarsen.db.crypto import decrypt_secret
 from polarsen.logs import logs, WorkerLoggerAdapter
 from .ingest import process_uploads
 
@@ -58,20 +59,37 @@ async def process_chat_worker(
                 worker_log.debug("Received KeyboardInterrupt, exiting...")
 
 
+class PendingChat(TypedDict):
+    id: int
+    created_by: int | None
+    api_key: str | None
+    user_id: int
+
+
+def _redact_secret(message: str, secret: str | None) -> str:
+    """Scrub a decrypted API key from exception text before logging or storing it."""
+    if not secret:
+        return message
+    for candidate in (secret, secret.strip(), repr(secret), repr(secret.encode("utf-8", errors="ignore"))):
+        if candidate:
+            message = message.replace(candidate, "[REDACTED]")
+    return message
+
+
 async def _get_chats_not_grouped(
     conn: asyncpg.Connection, source: AISource, limit: int = 1, only_with_keys: bool = True
-) -> list[asyncpg.Record]:
+) -> list[PendingChat]:
     """
-    Get chats that are not yet grouped - with status not in ('processing', 'done') - and lock them for processing.
-    If only_with_keys is True, only return chats where the user has an API key for the given source.
+    Get chats that are not yet grouped - with status not in ('processing', 'done', 'error') - and lock them.
+    If only_with_keys is True, only return chats where the user has a non-blank API key for the given source.
     """
     records = await conn.fetch(
         """
-        SELECT mg.id, mg.created_by, u.api_keys ->> $2 AS api_key, u.id AS user_id
+        SELECT mg.id, mg.created_by, NULLIF(BTRIM(u.api_keys ->> $2), '') AS api_key, u.id AS user_id
         FROM general.chats mg
                  LEFT JOIN general.users u ON u.id = mg.created_by
-        WHERE (mg.meta ->> 'status' IS NULL OR mg.meta ->> 'status' NOT IN ('processing', 'done'))
-          AND CASE WHEN $3 THEN u.api_keys ->> $2 IS NOT NULL ELSE TRUE END
+        WHERE (mg.meta ->> 'status' IS NULL OR mg.meta ->> 'status' NOT IN ('processing', 'done', 'error'))
+          AND CASE WHEN $3 THEN NULLIF(BTRIM(u.api_keys ->> $2), '') IS NOT NULL ELSE TRUE END
         ORDER BY mg.id
             FOR UPDATE OF mg SKIP LOCKED
         LIMIT $1
@@ -80,7 +98,15 @@ async def _get_chats_not_grouped(
         source,
         only_with_keys,
     )
-    return records
+    return [
+        {
+            "id": r["id"],
+            "created_by": r["created_by"],
+            "api_key": r["api_key"],
+            "user_id": r["user_id"],
+        }
+        for r in records
+    ]
 
 
 async def process_chat_groups_worker(
@@ -128,20 +154,23 @@ async def process_chat_groups_worker(
                         await DbChat.set_is_processing(conn, _chat_ids)
                     for _chat in _chats:
                         _chat_id = _chat["id"]
+                        _api_key: str | None = None
                         worker_log.debug(f"Processing chat {_chat_id}")
                         try:
+                            _api_key = decrypt_secret(_chat["api_key"]) if _chat["api_key"] else None
                             await v2.run_group_messages(
                                 conn=conn,
                                 session=session,
                                 show_progress=False,
                                 chat_id=_chat_id,
-                                api_key=_chat["api_key"],
+                                api_key=_api_key,
                                 user_id=_chat["user_id"],
                                 **params,
                             )
                         except Exception as e:
-                            worker_log.error(f"Error processing chat {_chat_id}: {e}")
-                            await DbChat.set_processing_error(conn, [_chat_id], message=str(e))
+                            safe_err = _redact_secret(str(e) or type(e).__name__, _api_key)
+                            worker_log.error(f"Error processing chat {_chat_id}: {safe_err}")
+                            await DbChat.set_processing_error(conn, [_chat_id], message=safe_err)
                             if not run_forever:
                                 raise e
                         else:
@@ -149,10 +178,10 @@ async def process_chat_groups_worker(
                             await DbChat.set_processing_done(conn, [_chat_id])
                         finally:
                             _processing_ids.remove(_chat_id)
-            except Exception:
-                if _processing_ids is not None:
+            except BaseException:
+                if _processing_ids:
                     worker_log.debug(f"Caught an exception, resetting {len(_processing_ids)}")
-                    await DbChat.reset_processing(conn, list(_processing_ids))
+                    await asyncio.shield(DbChat.reset_processing(conn, list(_processing_ids)))
                 raise
 
 

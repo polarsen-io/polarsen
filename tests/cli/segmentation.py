@@ -5,12 +5,13 @@ import psycopg
 import pytest
 from tracktolib.pg_sync import fetch_all, insert_many
 
+from polarsen.db.crypto import ENC_PREFIX, encrypt_api_keys
 from tests.conftest import PG_URL
 from tests.data.db import gen_chat, gen_user
 
 
 def _insert_chats(engine: psycopg.Connection, chat_meta: dict | None = None):
-    users = [gen_user(), gen_user(api_keys={"gemini": "1234"})]
+    users = [gen_user(api_keys={"gemini": "   "}), gen_user(api_keys=encrypt_api_keys({"gemini": "1234"}))]
     chats = [gen_chat(created_by=u["id"], meta=chat_meta) for u in users]
     with engine.cursor() as cur:
         insert_many(cur, "general.users", users)
@@ -56,5 +57,50 @@ def test_segmentation_listener(
         loop.run_until_complete(_run())
 
     assert mock_fn.await_count == expected_calls
+    if only_with_keys and expected_calls == 1:
+        assert mock_fn.await_args is not None
+        assert mock_fn.await_args.kwargs["api_key"] == "1234"
+    elif not only_with_keys and expected_calls == 2:
+        assert [c.kwargs["api_key"] for c in mock_fn.await_args_list] == [None, "1234"]
     chats = fetch_all(engine, "SELECT meta FROM general.chats ORDER BY id")
     assert [c["meta"]["status"] if c["meta"] else None for c in chats] == expected_statuses
+
+
+def test_segmentation_listener_isolates_bad_token_and_redacts_key(loop, engine, monkeypatch):
+    """Undecryptable keys fail only their chat and error messages never persist the decrypted key."""
+    users = [
+        gen_user(api_keys={"gemini": f"{ENC_PREFIX}corrupted-token"}),
+        gen_user(api_keys=encrypt_api_keys({"gemini": "sk-secret-value"})),
+    ]
+    chats = [gen_chat(created_by=u["id"]) for u in users]
+    with engine.cursor() as cur:
+        insert_many(cur, "general.users", users)
+        insert_many(cur, "general.chats", chats)
+    engine.commit()
+
+    async def _fail_with_secret(**kwargs):
+        raise RuntimeError(f"Illegal header value {kwargs['api_key']!r}")
+
+    monkeypatch.setattr("polarsen.cli.listener.v2.run_group_messages", _fail_with_secret)
+    from polarsen.cli.listener import process_chat_groups_worker
+    from polarsen.pg import get_pool
+
+    async def _run():
+        async with get_pool(PG_URL) as pool:
+            # First chat fails decryption -> marked error; second chat gets processed on next pass and redacts key.
+            with pytest.raises(Exception):
+                await process_chat_groups_worker(
+                    pool=pool, worker_id=0, params={"model_name": "gemini"}, sleep_no_data=0, run_forever=False
+                )
+            with pytest.raises(RuntimeError):
+                await process_chat_groups_worker(
+                    pool=pool, worker_id=0, params={"model_name": "gemini"}, sleep_no_data=0, run_forever=False
+                )
+
+    loop.run_until_complete(_run())
+
+    rows = fetch_all(engine, "SELECT meta FROM general.chats ORDER BY id")
+    assert [r["meta"]["status"] for r in rows] == ["error", "error"]
+    assert rows[0]["meta"]["error_message"] == "InvalidToken"
+    assert "sk-secret-value" not in rows[1]["meta"]["error_message"]
+    assert "[REDACTED]" in rows[1]["meta"]["error_message"]
