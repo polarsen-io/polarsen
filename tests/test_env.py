@@ -1,8 +1,8 @@
+from contextlib import nullcontext
 import os
 import subprocess
 import sys
 from pathlib import Path
-from urllib.parse import unquote, urlparse
 
 import pytest
 
@@ -10,73 +10,83 @@ from polarsen import env
 
 ROOT = Path(__file__).resolve().parents[1]
 
-CREDENTIALS = [
-    pytest.param("PG_PASSWORD", "get_pg_password", id="pg-password"),
-    pytest.param("S3_ACCESS_KEY_ID", "get_s3_access_key_id", id="s3-access-key-id"),
-    pytest.param("S3_SECRET_ACCESS_KEY", "get_s3_secret_access_key", id="s3-secret-access-key"),
-    pytest.param("INTERNAL_API_TOKEN", "get_internal_api_token", id="internal-api-token"),
-]
+CREDENTIALS = (
+    ("PG_PASSWORD", "get_pg_password"),
+    ("S3_ACCESS_KEY_ID", "get_s3_access_key_id"),
+    ("S3_SECRET_ACCESS_KEY", "get_s3_secret_access_key"),
+    ("INTERNAL_API_TOKEN", "get_internal_api_token"),
+)
 
 
-def _run_without_env(variable: str, code: str) -> subprocess.CompletedProcess[str]:
-    _env = os.environ.copy()
-    _env.pop(variable, None)
-    return subprocess.run(
-        [sys.executable, "-c", code],
+def test_lazy_imports_without_credentials():
+    """Importing env, CLI, and listener modules must not require runtime secrets (#14, #22)."""
+    clean_env = {k: v for k, v in os.environ.items() if k not in {var for var, _ in CREDENTIALS}}
+    result = subprocess.run(
+        [sys.executable, "-c", "import polarsen.env, polarsen.cli.db, polarsen.cli.listener"],
         cwd=ROOT,
-        env=_env,
+        env=clean_env,
         capture_output=True,
         text=True,
         check=False,
     )
-
-
-def test_cli_and_listener_import_without_internal_api_token():
-    result = _run_without_env(
-        "INTERNAL_API_TOKEN", "import polarsen.env; import polarsen.cli.db; import polarsen.cli.listener"
-    )
     assert result.returncode == 0, result.stderr
 
 
-@pytest.mark.parametrize(("variable", "getter"), CREDENTIALS)
-def test_missing_credential_raises(variable: str, getter: str):
-    result = _run_without_env(variable, f"import polarsen.env; polarsen.env.{getter}()")
-
-    assert result.returncode != 0
-    assert f"{variable} environment variable must be set" in result.stderr
-
-
-@pytest.mark.parametrize(("variable", "getter"), CREDENTIALS)
-def test_getter_reads_the_environment(monkeypatch: pytest.MonkeyPatch, variable: str, getter: str):
-    monkeypatch.setenv(variable, "explicit-value")
-
-    assert getattr(env, getter)() == "explicit-value"
-
-
-def test_pg_dsn_requires_a_password_when_no_dsn_is_set(monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.delenv("PG_DSN", raising=False)
-    monkeypatch.delenv("PG_PASSWORD", raising=False)
-
-    with pytest.raises(RuntimeError, match="PG_PASSWORD environment variable must be set"):
-        env.get_pg_dsn()
-
-
-def test_pg_dsn_prefers_explicit_dsn(monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setenv("PG_DSN", "postgres://user:pass@db:5432/polarsen")
-
-    assert env.get_pg_dsn() == "postgres://user:pass@db:5432/polarsen"
+@pytest.mark.parametrize(
+    "variable,getter,value,ctx",
+    [pytest.param(var, fn, "explicit-value", nullcontext(), id=f"{var}-set") for var, fn in CREDENTIALS]
+    + [
+        pytest.param(
+            var,
+            fn,
+            None,
+            pytest.raises(RuntimeError, match=f"{var} environment variable must be set"),
+            id=f"{var}-missing",
+        )
+        for var, fn in CREDENTIALS
+    ],
+)
+def test_credential_getters(monkeypatch: pytest.MonkeyPatch, variable: str, getter: str, value: str | None, ctx):
+    if value is None:
+        monkeypatch.delenv(variable, raising=False)
+    else:
+        monkeypatch.setenv(variable, value)
+    with ctx:
+        assert getattr(env, getter)() == value
 
 
-def test_pg_dsn_encodes_credentials_with_uri_special_characters(monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.delenv("PG_DSN", raising=False)
-    monkeypatch.setenv("PG_USER", "user@example.com")
-    monkeypatch.setenv("PG_PASSWORD", "p@ss/w:rd#1?")
-    monkeypatch.setenv("PG_HOST", "localhost")
-    monkeypatch.setenv("PG_DATABASE", "polarsen")
-
-    parsed = urlparse(env.get_pg_dsn())
-
-    assert unquote(parsed.username or "") == "user@example.com"
-    assert unquote(parsed.password or "") == "p@ss/w:rd#1?"
-    assert parsed.hostname == "localhost"
-    assert parsed.path == "/polarsen"
+@pytest.mark.parametrize(
+    "env_vars,expected,ctx",
+    [
+        pytest.param(
+            {"PG_DSN": "postgres://u:p@db:5432/polarsen"},
+            "postgres://u:p@db:5432/polarsen",
+            nullcontext(),
+            id="explicit-dsn",
+        ),
+        pytest.param(
+            {
+                "PG_USER": "user@example.com",
+                "PG_PASSWORD": "p@ss/w:rd#1?",
+                "PG_HOST": "localhost",
+                "PG_DATABASE": "polarsen",
+            },
+            "postgres://user%40example.com:p%40ss%2Fw%3Ard%231%3F@localhost:5432/polarsen",
+            nullcontext(),
+            id="encodes-special-chars",
+        ),
+        pytest.param(
+            {},
+            None,
+            pytest.raises(RuntimeError, match="PG_PASSWORD environment variable must be set"),
+            id="missing-password",
+        ),
+    ],
+)
+def test_get_pg_dsn(monkeypatch: pytest.MonkeyPatch, env_vars: dict[str, str], expected: str | None, ctx):
+    for key in ("PG_DSN", "PG_PASSWORD", "PG_USER", "PG_HOST", "PG_DATABASE"):
+        monkeypatch.delenv(key, raising=False)
+    for key, val in env_vars.items():
+        monkeypatch.setenv(key, val)
+    with ctx:
+        assert env.get_pg_dsn() == expected
