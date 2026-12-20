@@ -107,7 +107,7 @@ def test_gen_groups_embeddings_mixed_users(monkeypatch):
     request_users: list[int] = []
 
     async def fake_fetch(_session, inputs):
-        return [[float(i)] * 4 for i in range(len(inputs))], {"total": 1, "input": 1, "output": 0}
+        return [[float(ord(text[0]))] * 4 for text in inputs], {"total": 1, "input": 1, "output": 0}
 
     async def fake_bulk_save(_conn, embeddings):
         saved.extend((e.group_id, e.embedding) for e in embeddings)
@@ -131,5 +131,5 @@ def test_gen_groups_embeddings_mixed_users(monkeypatch):
             await gen_groups_embeddings(cast(asyncpg.Connection, unittest.mock.MagicMock()), session, groups)
 
     asyncio.run(_run())
-    assert [gid for gid, _ in saved] == [10, 30, 20]
+    assert saved == [(10, [float(ord("a"))] * 4), (30, [float(ord("c"))] * 4), (20, [float(ord("b"))] * 4)]
     assert request_users == [1, 2]

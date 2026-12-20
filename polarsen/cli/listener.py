@@ -221,7 +221,17 @@ async def process_embeddings_worker(
                         await gen_groups_embeddings(conn, session, groups=_groups, model_name=embedding_model)
                     except Exception as e:
                         worker_log.error(f"Error processing {len(_groups)} groups: {e}")
-                        await MessageGroup.set_processing_error(conn, _group_ids, message=str(e))
+                        # Keep already-embedded groups marked done when a later user's batch fails
+                        done_rows = await conn.fetch(
+                            "SELECT group_id FROM ai.mistral_group_embeddings WHERE group_id = ANY($1)",
+                            _group_ids,
+                        )
+                        done_ids = {row["group_id"] for row in done_rows}
+                        if done_ids:
+                            await MessageGroup.set_processing_done(conn, list(done_ids))
+                        failed_ids = [gid for gid in _group_ids if gid not in done_ids]
+                        if failed_ids:
+                            await MessageGroup.set_processing_error(conn, failed_ids, message=str(e))
                         _processing_ids = None  # Clear to prevent reset in outer except block
                         if not run_forever:
                             raise e

@@ -23,17 +23,21 @@ _SEARCH_EMBEDDINGS_QUERY = """
                            from ai.mistral_group_embeddings
                                     left join ai.message_groups g on g.id = group_id
                                     left join lateral (
-                               select jsonb_agg(
-                                              jsonb_build_object(
-                                                      'id', cm.id,
-                                                      'user', cu.username,
-                                                      'message', cm.message,
-                                                      'sent_at', (cm.sent_at at time zone 'UTC')::text,
-                                                      'reply_to_id', cm.reply_to_id
-                                              )
+                               select coalesce(
+                                              jsonb_agg(
+                                                      jsonb_build_object(
+                                                              'id', cm.id,
+                                                              'user', cu.username,
+                                                              'message', cm.message,
+                                                              'sent_at', (cm.sent_at at time zone 'UTC')::text,
+                                                              'reply_to_id', cm.reply_to_id
+                                                      )
+                                              ),
+                                              '[]'::jsonb
                                       ) as messages
                                from ai.message_group_chats mgc
-                                        left join general.chat_messages cm on cm.id = mgc.msg_id
+                                        join general.chat_messages cm
+                                             on cm.id = mgc.msg_id and cm.chat_id = g.chat_id
                                         left join general.chat_users cu on cu.id = cm.chat_user_id
                                where mgc.group_id = g.id
 

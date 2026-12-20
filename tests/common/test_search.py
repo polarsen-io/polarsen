@@ -44,14 +44,20 @@ def test_search_close_messages(loop, engine, monkeypatch, vectors, query_vec, ex
     clean_pg_fn(engine)
     user = gen_user()
     chat = gen_chat(created_by=user["id"])
+    other_chat = gen_chat(created_by=user["id"])
     method = gen_message_group_method(name="m", internal_code="m")
     tg_id = load_chat_types(engine, as_dict=True)["telegram"]["id"]
     chat_user = gen_chat_user(chat_id=chat["id"], chat_source_id=tg_id)
+    other_user = gen_chat_user(chat_id=other_chat["id"], chat_source_id=tg_id)
+    foreign_msg = gen_chat_message(
+        chat_user_id=other_user["id"], chat_id=other_chat["id"], message="FOREIGN_SECRET", sent_at=DEFAULT_DATETIME
+    )
 
     with engine.cursor() as cur:
         insert_many(cur, "general.users", [user])
-        insert_many(cur, "general.chats", [chat])
-        insert_many(cur, "general.chat_users", [chat_user])
+        insert_many(cur, "general.chats", [chat, other_chat])
+        insert_many(cur, "general.chat_users", [chat_user, other_user])
+        insert_many(cur, "general.chat_messages", [foreign_msg])
         insert_many(cur, "ai.message_group_methods", [method])
         for idx, (title, vec) in enumerate(vectors):
             group = gen_message_group(
@@ -68,9 +74,11 @@ def test_search_close_messages(loop, engine, monkeypatch, vectors, query_vec, ex
                 sent_at=DEFAULT_DATETIME + dt.timedelta(minutes=idx),
             )
             link = gen_message_group_chat(group_id=group["id"], chat_id=chat["id"], msg_id=msg["id"])
+            # Link a foreign-chat message to verify the search query scopes messages to g.chat_id
+            foreign_link = gen_message_group_chat(group_id=group["id"], chat_id=chat["id"], msg_id=foreign_msg["id"])
             insert_many(cur, "ai.message_groups", [group])
             insert_many(cur, "general.chat_messages", [msg])
-            insert_many(cur, "ai.message_group_chats", [link])
+            insert_many(cur, "ai.message_group_chats", [link, foreign_link])
             insert_many(cur, "ai.mistral_group_embeddings", [{"group_id": group["id"], "embedding": json.dumps(vec)}])
     engine.commit()
 
@@ -85,3 +93,5 @@ def test_search_close_messages(loop, engine, monkeypatch, vectors, query_vec, ex
 
     results = loop.run_until_complete(_run())
     assert [r["title"] for r in results] == expected_titles
+    all_messages = [m["message"] for r in results for m in r["messages"]]
+    assert "FOREIGN_SECRET" not in all_messages
