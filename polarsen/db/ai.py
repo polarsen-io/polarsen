@@ -4,9 +4,10 @@ import datetime as dt
 import hashlib
 import uuid
 from dataclasses import dataclass
-from typing import Literal, Iterable, TypedDict, NotRequired
+from typing import Literal, Iterable
 
 import asyncpg
+from padwan_ai import UsageToken
 from tracktolib.pg import insert_many, PGConflictQuery, insert_returning, insert_one, update_one
 
 from .utils import TableID
@@ -22,13 +23,6 @@ __all__ = (
     "RequestType",
     "UsageToken",
 )
-
-
-class UsageToken(TypedDict):
-    total: int
-    input: int
-    output: int
-    cached: NotRequired[int]
 
 
 MISTRAL_EMBED_VECTOR_SIZE = 1024

@@ -5,11 +5,13 @@ import os
 
 import asyncpg
 import botocore.client
+import msgspec
 import niquests
 
 
+from polarsen import env
 from polarsen.ai.conversations import v2
-from polarsen.ai.embeddings import gen_groups_embeddings, DEFAULT_EMBEDDING_MODEL, EmbeddingGroup, EmbeddingGroupAdapter
+from polarsen.ai.embeddings import DEFAULT_EMBEDDING_MODEL, EmbeddingGroup, gen_groups_embeddings
 from polarsen.common.utils import get_source_from_model, AISource
 from polarsen.db import DbChat, MessageGroup, MistralGroupEmbeddings
 from polarsen.db.crypto import decrypt_secret
@@ -67,12 +69,20 @@ class PendingChat(TypedDict):
 
 
 def _redact_secret(message: str, secret: str | None) -> str:
-    """Scrub a decrypted API key from exception text before logging or storing it."""
+    """Scrub a decrypted API key (raw and escaped forms) from exception text before logging or storing it."""
     if not secret:
         return message
-    for candidate in (secret, secret.strip(), repr(secret), repr(secret.encode("utf-8", errors="ignore"))):
-        if candidate:
-            message = message.replace(candidate, "[REDACTED]")
+    stripped = secret.strip()
+    candidates = {
+        secret,
+        stripped,
+        repr(secret),
+        repr(secret.encode("utf-8", errors="ignore")),
+        secret.encode("unicode_escape").decode("ascii"),
+        stripped.encode("unicode_escape").decode("ascii"),
+    }
+    for candidate in sorted((c for c in candidates if c), key=len, reverse=True):
+        message = message.replace(candidate, "[REDACTED]")
     return message
 
 
@@ -128,61 +138,59 @@ async def process_chat_groups_worker(
     This is useful when no global API key is set.
     """
     worker_log = WorkerLoggerAdapter(logs, {"worker_id": worker_id, "worker_type": "ChatGroupWorker"})
-    _model_name = params.get("model_name")
-    _source = get_source_from_model(_model_name)
+    _source = get_source_from_model(model_name=params.get("model_name"), agent_name=params.get("agent_name"))
     async with pool.acquire() as proxy:
         # asyncpg 0.32 types acquire() as a PoolConnectionProxy
         conn = cast(asyncpg.Connection, proxy)
-        async with niquests.AsyncSession(timeout=timeout) as session:
-            worker_log.debug("Starting work loop")
-            _processing_ids: set[int] | None = None
-            try:
-                while True:
-                    HEALTH_FILE.touch()
-                    async with conn.transaction():
-                        _chats = await _get_chats_not_grouped(
-                            conn, source=_source, limit=limit, only_with_keys=only_with_keys
+        worker_log.debug("Starting work loop")
+        _processing_ids: set[int] | None = None
+        try:
+            while True:
+                HEALTH_FILE.touch()
+                async with conn.transaction():
+                    _chats = await _get_chats_not_grouped(
+                        conn, source=_source, limit=limit, only_with_keys=only_with_keys
+                    )
+                    if not _chats:
+                        worker_log.debug("No chats to process, sleeping...")
+                        await asyncio.sleep(sleep_no_data)
+                        if not run_forever:
+                            break
+                        continue
+                    _chat_ids = [_chat["id"] for _chat in _chats]
+                    _processing_ids = set(_chat_ids)
+                    await DbChat.set_is_processing(conn, _chat_ids)
+                for _chat in _chats:
+                    _chat_id = _chat["id"]
+                    _api_key: str | None = None
+                    worker_log.debug(f"Processing chat {_chat_id}")
+                    try:
+                        _api_key = decrypt_secret(_chat["api_key"]) if _chat["api_key"] else None
+                        await v2.run_group_messages(
+                            conn=conn,
+                            show_progress=False,
+                            chat_id=_chat_id,
+                            api_key=_api_key,
+                            user_id=_chat["user_id"],
+                            timeout=timeout,
+                            **params,
                         )
-                        if not _chats:
-                            worker_log.debug("No chats to process, sleeping...")
-                            await asyncio.sleep(sleep_no_data)
-                            if not run_forever:
-                                break
-                            continue
-                        _chat_ids = [_chat["id"] for _chat in _chats]
-                        _processing_ids = set(_chat_ids)
-                        await DbChat.set_is_processing(conn, _chat_ids)
-                    for _chat in _chats:
-                        _chat_id = _chat["id"]
-                        _api_key: str | None = None
-                        worker_log.debug(f"Processing chat {_chat_id}")
-                        try:
-                            _api_key = decrypt_secret(_chat["api_key"]) if _chat["api_key"] else None
-                            await v2.run_group_messages(
-                                conn=conn,
-                                session=session,
-                                show_progress=False,
-                                chat_id=_chat_id,
-                                api_key=_api_key,
-                                user_id=_chat["user_id"],
-                                **params,
-                            )
-                        except Exception as e:
-                            safe_err = _redact_secret(str(e) or type(e).__name__, _api_key)
-                            worker_log.error(f"Error processing chat {_chat_id}: {safe_err}")
-                            await DbChat.set_processing_error(conn, [_chat_id], message=safe_err)
-                            if not run_forever:
-                                raise e
-                        else:
-                            worker_log.debug(f"Successfully processed chat {_chat_id}")
-                            await DbChat.set_processing_done(conn, [_chat_id])
-                        finally:
-                            _processing_ids.remove(_chat_id)
-            except BaseException:
-                if _processing_ids:
-                    worker_log.debug(f"Caught an exception, resetting {len(_processing_ids)}")
-                    await asyncio.shield(DbChat.reset_processing(conn, list(_processing_ids)))
-                raise
+                    except Exception as e:
+                        safe_err = _redact_secret(str(e) or type(e).__name__, _api_key)
+                        worker_log.error(f"Error processing chat {_chat_id}: {safe_err}")
+                        await DbChat.set_processing_error(conn, [_chat_id], message=safe_err)
+                        _processing_ids.remove(_chat_id)
+                        if not run_forever:
+                            raise e
+                    else:
+                        worker_log.debug(f"Successfully processed chat {_chat_id}")
+                        await DbChat.set_processing_done(conn, [_chat_id])
+                        _processing_ids.remove(_chat_id)
+        except BaseException:
+            if _processing_ids:
+                worker_log.debug(f"Caught an exception, resetting {len(_processing_ids)}")
+                await asyncio.shield(DbChat.reset_processing(conn, list(_processing_ids)))
+            raise
 
 
 async def _get_groups_not_embedded(conn: asyncpg.Connection, limit: int = 1) -> list[EmbeddingGroup]:
@@ -213,7 +221,7 @@ async def _get_groups_not_embedded(conn: asyncpg.Connection, limit: int = 1) -> 
         """,
         limit,
     )
-    return [EmbeddingGroupAdapter.validate_python(row) for row in records]
+    return [msgspec.convert(dict(row), EmbeddingGroup) for row in records]
 
 
 async def process_embeddings_worker(
@@ -229,46 +237,55 @@ async def process_embeddings_worker(
     async with pool.acquire() as proxy:
         # asyncpg 0.32 types acquire() as a PoolConnectionProxy
         conn = cast(asyncpg.Connection, proxy)
-        async with niquests.AsyncSession(timeout=timeout) as session:
-            worker_log.info("Starting embedding work loop")
-            _processing_ids: set[int] | None = None
-            try:
-                while True:
-                    HEALTH_FILE.touch()
-                    async with conn.transaction():
-                        _groups = await _get_groups_not_embedded(conn, limit=chunk_size)
-                        if not _groups:
-                            worker_log.debug("No groups found, sleeping...")
-                            await asyncio.sleep(sleep_no_data)
-                            if not run_forever:
-                                break
-                            continue
-                        _group_ids = [_group["id"] for _group in _groups]
-                        _processing_ids = set(_group_ids)
-                        await MessageGroup.set_is_processing(conn, _group_ids)
-                    try:
-                        await gen_groups_embeddings(conn, session, groups=_groups, model_name=embedding_model)
-                    except Exception as e:
-                        worker_log.error(f"Error processing {len(_groups)} groups: {e}")
-                        # Keep already-embedded groups marked done when a later user's batch fails
-                        done_ids = await MistralGroupEmbeddings.get_embedded_group_ids(conn, _group_ids)
-                        if done_ids:
-                            await MessageGroup.set_processing_done(conn, list(done_ids))
-                        failed_ids = [gid for gid in _group_ids if gid not in done_ids]
-                        if failed_ids:
-                            await MessageGroup.set_processing_error(conn, failed_ids, message=str(e))
-                        _processing_ids = None  # Clear to prevent reset in outer except block
+        worker_log.info("Starting embedding work loop")
+        _processing_ids: set[int] | None = None
+        try:
+            while True:
+                HEALTH_FILE.touch()
+                async with conn.transaction():
+                    _groups = await _get_groups_not_embedded(conn, limit=chunk_size)
+                    if not _groups:
+                        worker_log.debug("No groups found, sleeping...")
+                        await asyncio.sleep(sleep_no_data)
                         if not run_forever:
-                            raise e
-                    else:
-                        worker_log.debug(f"Successfully processed {len(_groups)} groups")
-                        await MessageGroup.set_processing_done(conn, _group_ids)
-
+                            break
+                        continue
+                    _group_ids = [_group["id"] for _group in _groups]
+                    _processing_ids = set(_group_ids)
+                    await MessageGroup.set_is_processing(conn, _group_ids)
+                try:
+                    await gen_groups_embeddings(conn, groups=_groups, model_name=embedding_model, timeout=timeout)
+                except Exception as e:
+                    safe_err = _redact_secret(str(e) or type(e).__name__, env.MISTRAL_API_KEY)
+                    worker_log.error(f"Error processing {len(_groups)} groups: {safe_err}")
+                    # Keep already-embedded groups marked done when a later user's batch fails
+                    done_ids = await MistralGroupEmbeddings.get_embedded_group_ids(conn, _group_ids)
+                    if done_ids:
+                        await MessageGroup.set_processing_done(conn, list(done_ids))
+                    failed_ids = [gid for gid in _group_ids if gid not in done_ids]
+                    if failed_ids:
+                        await MessageGroup.set_processing_error(conn, failed_ids, message=safe_err)
+                    _processing_ids = None  # Clear to prevent reset in outer except block
                     if not run_forever:
-                        break
+                        raise e
+                else:
+                    worker_log.debug(f"Successfully processed {len(_groups)} groups")
+                    await MessageGroup.set_processing_done(conn, _group_ids)
+                    _processing_ids = None
 
-            except Exception:
-                if _processing_ids is not None:
-                    worker_log.debug(f"Caught an exception, resetting {len(_processing_ids)}")
-                    await MessageGroup.reset_processing(conn, list(_processing_ids))
-                raise
+                if not run_forever:
+                    break
+
+        except BaseException:
+            if _processing_ids:
+                worker_log.debug(f"Caught an exception, resetting {len(_processing_ids)}")
+                # Preserve done status for any groups whose embeddings were already written before cancellation.
+                done_ids = await asyncio.shield(
+                    MistralGroupEmbeddings.get_embedded_group_ids(conn, list(_processing_ids))
+                )
+                if done_ids:
+                    await asyncio.shield(MessageGroup.set_processing_done(conn, list(done_ids)))
+                remaining_ids = [gid for gid in _processing_ids if gid not in done_ids]
+                if remaining_ids:
+                    await asyncio.shield(MessageGroup.reset_processing(conn, remaining_ids))
+            raise

@@ -1,22 +1,20 @@
 import datetime as dt
 import itertools
 from typing import NotRequired, TypedDict
+
 import asyncpg
-from niquests import AsyncSession
-from pydantic import TypeAdapter
+import msgspec
 from rich.progress import track
 
-from polarsen.common.models import mistral  # Could be lazy
-from polarsen.common.utils import setup_session_model
-from polarsen.db import Requests, MistralGroupEmbeddings
+from polarsen.common.models import mistral
+from polarsen.db import MistralGroupEmbeddings, Requests
 from polarsen.logs import logs
 
 __all__ = (
-    "gen_embeddings",
     "DEFAULT_EMBEDDING_MODEL",
-    "gen_group_embeddings",
     "EmbeddingGroup",
-    "EmbeddingGroupAdapter",
+    "gen_embeddings",
+    "gen_group_embeddings",
     "gen_groups_embeddings",
 )
 
@@ -30,9 +28,6 @@ class EmbeddingGroup(TypedDict):
     messages: list[str]
     user_id: int
     day: NotRequired[dt.date]
-
-
-EmbeddingGroupAdapter = TypeAdapter(EmbeddingGroup)
 
 
 async def get_groups(
@@ -65,14 +60,8 @@ async def get_groups(
               AND g.chat_id = $4
             ORDER BY g.meta ->> 'day'
             """
-    data = await conn.fetch(
-        query,
-        force,
-        days,
-        from_date,
-        chat_id,
-    )
-    return [EmbeddingGroupAdapter.validate_python(row) for row in data]
+    data = await conn.fetch(query, force, days, from_date, chat_id)
+    return [msgspec.convert(dict(row), EmbeddingGroup) for row in data]
 
 
 def _get_embed_input_from_group(group: EmbeddingGroup) -> str:
@@ -81,62 +70,61 @@ def _get_embed_input_from_group(group: EmbeddingGroup) -> str:
 
 async def gen_groups_embeddings(
     conn: asyncpg.Connection,
-    session: AsyncSession,
     groups: list[EmbeddingGroup],
     model_name: str = DEFAULT_EMBEDDING_MODEL,
+    *,
+    api_key: str | None = None,
+    timeout: float = 60,
 ):
-    """Bulk generate embeddings for a given group and save them to the database."""
-    source, _, _ = setup_session_model(session=session, model_name=model_name)
+    """Bulk generate embeddings for message groups and save them to the database."""
+    if model_name != DEFAULT_EMBEDDING_MODEL:
+        raise ValueError(f"Model {model_name!r} is not supported for embeddings generation")
 
     # Group by user so token usage is tracked per user (sort first since groupby only merges adjacent keys)
     sorted_groups = sorted(groups, key=lambda g: g["user_id"])
     for user_id, user_groups in itertools.groupby(sorted_groups, key=lambda g: g["user_id"]):
         user_groups_list = list(user_groups)
         all_inputs = [_get_embed_input_from_group(group) for group in user_groups_list]
-        if source == "mistral":
-            embeddings, tokens = await mistral.fetch_embeddings(session, inputs=all_inputs)
-            if len(user_groups_list) != len(embeddings):
-                raise ValueError(
-                    f"Number of embeddings {len(embeddings)} does not match number of groups {len(user_groups_list)}"
-                )
-            embedding_records = [
-                MistralGroupEmbeddings(group_id=group["id"], embedding=embedding)
-                for group, embedding in zip(user_groups_list, embeddings)
-            ]
-            await MistralGroupEmbeddings.bulk_save(conn, embeddings=embedding_records)
-        else:
+        embeddings, tokens = await mistral.fetch_embeddings(
+            inputs=all_inputs, model_name=model_name, api_key=api_key, timeout=timeout
+        )
+        if len(user_groups_list) != len(embeddings):
             raise ValueError(
-                f"Source {source!r} (model: {model_name!r}) is not yet supported for embeddings generation"
+                f"Number of embeddings {len(embeddings)} does not match number of groups {len(user_groups_list)}"
             )
+        embedding_records = [
+            MistralGroupEmbeddings(group_id=group["id"], embedding=embedding)
+            for group, embedding in zip(user_groups_list, embeddings)
+        ]
+        await MistralGroupEmbeddings.bulk_save(conn, embeddings=embedding_records)
         await Requests.load("embedding", tokens, user_id=user_id).save(conn)
 
 
 async def gen_group_embeddings(
     conn: asyncpg.Connection,
-    session: AsyncSession,
     user_id: int,
     group: EmbeddingGroup,
     model_name: str = DEFAULT_EMBEDDING_MODEL,
     api_key: str | None = None,
+    timeout: float = 60,
 ):
     """Generate embeddings for a given group and save them to the database."""
+    if model_name != DEFAULT_EMBEDDING_MODEL:
+        raise ValueError(f"Model {model_name!r} is not supported for embeddings generation")
     inputs = [_get_embed_input_from_group(group)]
-    source, _, _ = setup_session_model(session=session, model_name=model_name, api_key=api_key)
-    if source == "mistral":
-        embeddings, tokens = await mistral.fetch_embeddings(session, inputs=inputs)
-        await MistralGroupEmbeddings(
-            group_id=group["id"],
-            embedding=embeddings[0],
-        ).save(conn)
-    else:
-        raise ValueError(f"Source {source} is not supported for embeddings generation")
+    embeddings, tokens = await mistral.fetch_embeddings(
+        inputs=inputs, model_name=model_name, api_key=api_key, timeout=timeout
+    )
+    await MistralGroupEmbeddings(
+        group_id=group["id"],
+        embedding=embeddings[0],
+    ).save(conn)
 
     await Requests.load("embedding", tokens, user_id=user_id).save(conn)
 
 
 async def gen_embeddings(
     conn: asyncpg.Connection,
-    session: AsyncSession,
     chat_id: int,
     user_id: int,
     force: bool = False,
@@ -151,4 +139,4 @@ async def gen_embeddings(
 
     for i, group in enumerate(track(groups, show_speed=True, disable=not show_progress)):
         logs.debug(f"Processing group {group['id']} ({group.get('day')}): {group['title']} ({i}/{nb_groups})")
-        await gen_group_embeddings(conn, session, model_name=model_name, group=group, user_id=user_id)
+        await gen_group_embeddings(conn, model_name=model_name, group=group, user_id=user_id)

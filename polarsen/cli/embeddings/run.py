@@ -1,11 +1,9 @@
 import datetime as dt
 
-from niquests import AsyncSession
-from piou import CommandGroup, Option, Derived
+from piou import CommandGroup, Derived, Option
 
 from polarsen.ai.conversations import v2
 from polarsen.ai.embeddings import gen_embeddings
-from polarsen.common.models import mistral
 from polarsen.db import DbChat
 from polarsen.logs import logs
 from polarsen.pg import get_conn
@@ -26,19 +24,16 @@ async def run_gen_embeddings(
     async with get_conn(pg_url) as conn:
         chat_id = (await DbChat.get_ids(conn, [chat_internal_code]))[chat_internal_code]
         user_id = (await DbChat.get_user_ids(conn, [chat_id]))[chat_id]
-        async with AsyncSession() as session:
-            mistral.set_headers(session)
-            await gen_embeddings(
-                conn,
-                session,
-                chat_id=chat_id,
-                days=days,
-                from_date=from_date,
-                force=force,
-                show_progress=show_progress,
-                user_id=user_id,
-            )
-            logs.info("Embeddings generation completed")
+        await gen_embeddings(
+            conn,
+            chat_id=chat_id,
+            days=days,
+            from_date=from_date,
+            force=force,
+            show_progress=show_progress,
+            user_id=user_id,
+        )
+        logs.info("Embeddings generation completed")
 
 
 @ai_group.command("gen-discussions", help="Generate discussions from messages, summaries and embeddings")
@@ -73,14 +68,13 @@ async def run_gen_discussions(
             params["temperature"] = temperature
         chat_id = (await DbChat.get_ids(conn, [chat_internal_code]))[chat_internal_code]
         user_id = (await DbChat.get_user_ids(conn, [chat_id]))[chat_id]
-        async with AsyncSession(timeout=timeout) as session:
-            await v2.run_group_messages(
-                conn,
-                session=session,
-                show_progress=show_progress,
-                force=force,
-                lang=lang,
-                chat_id=chat_id,
-                user_id=user_id,
-                **params,
-            )
+        await v2.run_group_messages(
+            conn,
+            show_progress=show_progress,
+            force=force,
+            lang=lang,
+            chat_id=chat_id,
+            user_id=user_id,
+            timeout=timeout,
+            **params,
+        )

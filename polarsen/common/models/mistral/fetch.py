@@ -1,114 +1,71 @@
-from __future__ import annotations
+from collections.abc import Sequence
 
-from typing import TYPE_CHECKING
+from padwan_ai import ChatMessage, MistralClient, UsageToken, vectors
+from padwan_ai.openai.client import _check_resp
 
-import niquests
+from polarsen import env
 
-if TYPE_CHECKING:
-    from mistralai.client.models import (
-        AgentsCompletionRequestTypedDict,
-        ChatCompletionRequestTypedDict,
-    )
-else:
-    ChatCompletionRequestTypedDict = dict
-    AgentsCompletionRequestTypedDict = dict
-
-from http import HTTPStatus
-from polarsen.db import UsageToken
-from polarsen.env import MISTRAL_API_KEY
-from ..utils import TooManyRequestsError
-
-__all__ = (
-    "fetch_completion",
-    "fetch_embeddings",
-    "UsageToken",
-    "set_headers",
-    "fetch_agent_completion",
-)
+__all__ = ("UsageToken", "fetch_agent_completion", "fetch_embeddings")
 
 
-def set_headers(session: niquests.Session, api_key: str | None = None) -> None:
-    _api_key = api_key or MISTRAL_API_KEY
-    if _api_key is None:
+def _resolve_mistral_key(api_key: str | None) -> str:
+    if api_key is not None:
+        if not api_key.strip():
+            raise ValueError("API key must not be empty")
+        return api_key
+    if not env.MISTRAL_API_KEY or not env.MISTRAL_API_KEY.strip():
         raise ValueError("MISTRAL_API_KEY is not set")
-    session.headers["Authorization"] = f"Bearer {_api_key}"
-
-
-def _check_resp(resp: niquests.Response) -> dict:
-    try:
-        resp.raise_for_status()
-    except niquests.exceptions.HTTPError as e:
-        if resp.status_code == HTTPStatus.TOO_MANY_REQUESTS:
-            raise TooManyRequestsError(retry_delay=-1, response=resp) from e
-        raise e
-    return resp.json()
-
-
-async def fetch_completion(
-    session: niquests.AsyncSession,
-    request: ChatCompletionRequestTypedDict,
-) -> tuple[str, UsageToken, ChatCompletionRequestTypedDict]:
-    response = await session.post(
-        "https://api.mistral.ai/v1/chat/completions",
-        json=request,
-    )
-    data = _check_resp(response)
-
-    content = data["choices"][0]["message"]["content"]
-    if isinstance(content, list):
-        content = [x for x in content if x["type"] == "text"][0]["text"]
-        # thinking_content = [x for x in content if x['type'] == 'thinking'][0]['thinking']
-    usage_token: UsageToken = {
-        "total": data["usage"]["total_tokens"],
-        "input": data["usage"]["prompt_tokens"],
-        "output": data["usage"]["completion_tokens"],
-    }
-    return content, usage_token, request
+    return env.MISTRAL_API_KEY
 
 
 async def fetch_embeddings(
-    session: niquests.AsyncSession,
     inputs: str | list[str],
     model_name: str = "mistral-embed",
+    *,
+    api_key: str | None = None,
+    timeout: float = 60,
 ) -> tuple[list[list[float]], UsageToken]:
-    request = {"model": model_name, "input": inputs}
-
-    response = await session.post(
-        "https://api.mistral.ai/v1/embeddings",
-        json=request,
-    )
-    data = _check_resp(response)
-
-    usage_token: UsageToken = {
-        "total": data["usage"]["total_tokens"],
-        "input": data["usage"]["prompt_tokens"],
-        "output": data["usage"]["completion_tokens"],
+    """Fetch embeddings from Mistral via padwan-ai and return index-ordered vectors plus usage."""
+    resolved_key = _resolve_mistral_key(api_key)
+    async with MistralClient(model=model_name, api_key=resolved_key, timeout=timeout) as client:
+        client.session.max_redirects = 0
+        data = await client.fetch_embeddings(inputs, model=model_name)
+    usage = data["usage"]
+    token: UsageToken = {
+        "total": usage["total_tokens"],
+        "input": usage["prompt_tokens"],
+        "output": usage.get("completion_tokens", 0),
     }
-    return [x["embedding"] for x in data["data"]], usage_token
-
-
-# def get_request_size(tokenizer: "MistralTokenizer", request: ChatCompletionRequest) -> int:
-#     """
-#     Get the number of tokens in the request
-#     """
-#     output = tokenizer.encode_chat_completion(request)
-#     return len(output.tokens)
+    return vectors(data, "mistral"), token
 
 
 async def fetch_agent_completion(
-    session: niquests.AsyncSession,
-    request: AgentsCompletionRequestTypedDict,
-) -> tuple[str, UsageToken, AgentsCompletionRequestTypedDict]:
-    response = await session.post(
-        "https://api.mistral.ai/v1/agents/completions",
-        json=request,
-    )
-
-    data = _check_resp(response)
-    content = data["choices"][0]["message"]["content"]
-    usage_token: UsageToken = {
-        "total": data["usage"]["total_tokens"],
-        "input": data["usage"]["prompt_tokens"],
-        "output": data["usage"]["completion_tokens"],
+    agent_id: str,
+    messages: Sequence[ChatMessage],
+    *,
+    random_seed: int | None = None,
+    api_key: str | None = None,
+    timeout: float = 60,
+) -> tuple[str, UsageToken, dict[str, object]]:
+    """Fetch a completion from Mistral's agents endpoint via padwan-ai's MistralClient."""
+    payload: dict[str, object] = {
+        "agent_id": agent_id,
+        "messages": list(messages),
     }
-    return content, usage_token, request
+    if random_seed is not None:
+        payload["random_seed"] = random_seed
+
+    resolved_key = _resolve_mistral_key(api_key)
+    async with MistralClient(api_key=resolved_key, timeout=timeout) as client:
+        client.session.max_redirects = 0
+        resp = await client.session.post("/agents/completions", json=payload)
+        data = _check_resp(resp)
+
+    content = data["choices"][0]["message"]["content"]
+    usage = data["usage"]
+    token: UsageToken = {
+        "total": usage["total_tokens"],
+        "input": usage["prompt_tokens"],
+        "output": usage["completion_tokens"],
+    }
+    return content, token, payload

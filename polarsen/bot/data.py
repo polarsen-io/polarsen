@@ -3,9 +3,9 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import TypedDict
 
+import msgspec
 import niquests
 from niquests import AsyncSession, HTTPError
-from pydantic import TypeAdapter
 from telegram import User as TelegramUser
 
 from polarsen.common.utils import AISource, get_source_from_model, is_valid_source
@@ -134,14 +134,16 @@ class User:
         }
         async with AsyncSession() as session:
             resp = await session.get(f"{API_URI}/users", params=params, headers=api_headers())
-        _resp = _check_response(resp)
-        return _UserAdapter.validate_python(_resp) if _resp is not None else None
+        body = _check_response(resp)
+        if body.strip() in (b"", b"null"):
+            return None
+        return msgspec.json.decode(body, type=models.User)
 
     @staticmethod
     async def fetch_save_user(data: models.NewUser) -> models.User:
         async with AsyncSession() as session:
             resp = await session.post(f"{API_URI}/users", json=data, headers=api_headers())
-        return _UserAdapter.validate_python(_check_response(resp))
+        return _decode_response(resp, models.User)
 
     def set_last_question(self, question_id: int, results: list[models.EmbeddingResult], response: str):
         """Set the last question asked by the user."""
@@ -150,36 +152,32 @@ class User:
 
 _USERS: dict[int, User] = {}  # Cache for users loaded from the API
 
-_UserAdapter = TypeAdapter(models.User)
 
-
-def _check_response(resp: niquests.Response) -> dict:
+def _check_response(resp: niquests.Response) -> bytes:
     try:
         resp.raise_for_status()
-    except HTTPError as e:
-        logs.error(resp.json())
-        raise e
-    return resp.json()
+    except HTTPError:
+        logs.error(f"API request failed with status {resp.status_code}")
+        raise HTTPError(f"API request failed with status {resp.status_code}", response=resp) from None
+    return resp.content or b""
 
 
-_AskQuestionAdapter = TypeAdapter(models.AskQuestion)
+def _decode_response[T](resp: niquests.Response, response_type: type[T]) -> T:
+    return msgspec.json.decode(_check_response(resp), type=response_type)
 
 
 async def ask_question(chat_id: int, question: str, model: str, api_key: str, user_id: int) -> models.AskQuestion:
     params = {"question": question, "model": model, "api_key": api_key, "user_id": str(user_id)}
     async with AsyncSession() as session:
         resp = await session.get(f"{API_URI}/chats/{chat_id}/ask", params=params, headers=api_headers())
-    return _AskQuestionAdapter.validate_python(_check_response(resp))
-
-
-_StatusTypeAdapter = TypeAdapter(models.Status)
+    return _decode_response(resp, models.AskQuestion)
 
 
 async def give_feedback(question_id: int, feedback: str) -> models.Status:
     params = {"feedback": feedback}
     async with AsyncSession() as session:
         resp = await session.patch(f"{API_URI}/questions/{question_id}", params=params, headers=api_headers())
-    return _StatusTypeAdapter.validate_python(_check_response(resp))
+    return _decode_response(resp, models.Status)
 
 
 async def download_telegram_file(
@@ -204,9 +202,6 @@ async def download_telegram_file(
     return chunk_generator(), parsed_content_length
 
 
-_ChatUploadValidator = TypeAdapter(models.ChatUpload)
-
-
 async def upload_chat(url: str, user_id: int, filename: str, mime_type: str) -> models.ChatUpload:
     """
     Upload a chat file to the server.
@@ -225,4 +220,4 @@ async def upload_chat(url: str, user_id: int, filename: str, mime_type: str) -> 
 
         resp = await session.post(f"{API_URI}/chats/upload", data=data, headers=headers, params=params)
 
-    return _ChatUploadValidator.validate_python(_check_response(resp))
+    return _decode_response(resp, models.ChatUpload)

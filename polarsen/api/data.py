@@ -3,16 +3,11 @@ from dataclasses import dataclass
 from typing import TypedDict, NotRequired
 
 import asyncpg
-import bcrypt
 from tracktolib.pg import insert_returning, insert_many
 
 from polarsen.db.chat import check_access_to_chat as check_access_to_chat
 from polarsen.db.crypto import encrypt_api_keys
 from polarsen.logs import logs
-
-
-def gen_pwd_hash(password: str, encoding: str = "utf-8") -> str:
-    return bcrypt.hashpw(password.encode(encoding), bcrypt.gensalt(12)).decode(encoding)
 
 
 class UserMeta(TypedDict):

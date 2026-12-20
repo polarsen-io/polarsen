@@ -1,4 +1,5 @@
 import asyncio
+from contextlib import nullcontext
 import datetime as dt
 import json
 from typing import cast
@@ -6,10 +7,16 @@ from unittest import mock
 
 import asyncpg
 import niquests
+from padwan_ai import GeminiClient, GrokClient, LLMClientBase, MistralClient, OpenAIClient
 import pytest
 
+from polarsen.ai.conversations.v2 import ConversationSegResult
+from polarsen.bot import data as bot_data
 from polarsen.common.chat import ChatSession, fmt_context_message
+from polarsen.common.models import mistral
+from polarsen.common.models.utils import JsonResponseError, parse_json_response
 from polarsen.common.search import CloseEmbedding
+from polarsen.common.utils import create_llm_client, get_source_from_model
 
 
 def _ctx(message: str) -> list[dict]:
@@ -39,40 +46,74 @@ def test_fmt_context_message(message: str, user: str, expected_message: str, exp
 
 
 @pytest.mark.parametrize(
-    "model_name,patch_target,expected_header,forbidden_header",
+    "model_name,expected_cls,expected_model,expected_thinking,expected_header,forbidden_header",
     [
         pytest.param(
             "mistral-medium-latest",
-            "polarsen.common.models.mistral.fetch_completion",
+            MistralClient,
+            "mistral-medium-latest",
+            None,
             ("Authorization", "Bearer provider-key"),
             "x-goog-api-key",
             id="mistral",
         ),
         pytest.param(
             "gemini-2.5-flash",
-            "polarsen.common.models.gemini.fetch_completion",
+            GeminiClient,
+            "gemini-2.5-flash",
+            {"thinkingBudget": 0},
             ("x-goog-api-key", "provider-key"),
             "Authorization",
             id="gemini",
         ),
         pytest.param(
+            "gemini-2.5-flash (thinking)",
+            GeminiClient,
+            "gemini-2.5-flash",
+            None,
+            ("x-goog-api-key", "provider-key"),
+            "Authorization",
+            id="gemini-thinking",
+        ),
+        pytest.param(
             "gpt-4.1",
-            "polarsen.common.models.openai.fetch_chat_completion",
+            OpenAIClient,
+            "gpt-4.1",
+            None,
             ("Authorization", "Bearer provider-key"),
             "x-goog-api-key",
             id="openai",
         ),
         pytest.param(
             "grok-3-mini",
-            "polarsen.common.models.openai.fetch_chat_completion",
+            GrokClient,
+            "grok-3-mini",
+            None,
             ("Authorization", "Bearer provider-key"),
             "x-goog-api-key",
             id="grok",
         ),
+        pytest.param(
+            "Qwen/Qwen3-32B",
+            OpenAIClient,
+            "Qwen/Qwen3-32B",
+            None,
+            ("Authorization", "Bearer provider-key"),
+            "x-goog-api-key",
+            id="self-hosted",
+        ),
     ],
 )
-def test_ask_rag_all_providers(monkeypatch, model_name, patch_target, expected_header, forbidden_header):
-    """Regression: all 4 providers import SDK types at runtime, send JSON-serializable payloads, and set auth headers."""
+def test_ask_rag_all_providers(
+    monkeypatch: pytest.MonkeyPatch,
+    model_name: str,
+    expected_cls: type[LLMClientBase],
+    expected_model: str,
+    expected_thinking: dict[str, int] | None,
+    expected_header: tuple[str, str],
+    forbidden_header: str,
+):
+    """All providers route through padwan-ai clients with redirects disabled and scoped auth headers."""
     fake_results: list[CloseEmbedding] = [
         {
             "group_id": 1,
@@ -83,38 +124,153 @@ def test_ask_rag_all_providers(monkeypatch, model_name, patch_target, expected_h
             "messages": [{"id": 1, "user": "alice", "message": "July 5", "sent_at": "2026-01-01", "reply_to_id": None}],
         }
     ]
-    seen_headers: dict[str, str] = {}
+    seen: dict[str, object] = {}
 
     async def fake_search(*_args, **_kwargs):
         return fake_results
 
-    async def fake_fetch(session, *args, **kwargs):
-        seen_headers.update({k: v for k, v in session.headers.items() if k in ("Authorization", "x-goog-api-key")})
-        # Verify Mistral/OpenAI request dicts are JSON-serializable (not raw Pydantic BaseModels)
-        if args:
-            json.dumps(args[0])
-        elif "messages" in kwargs:
-            json.dumps(kwargs["messages"])
-        return "July 5", {"total": 10, "input": 8, "output": 2}, {}
+    async def fake_complete_chat(self: LLMClientBase, messages, **_kwargs):
+        seen["cls"] = type(self)
+        seen["model"] = self.model
+        seen["max_redirects"] = self.session.max_redirects
+        seen["headers"] = {k: v for k, v in self.session.headers.items() if k in ("Authorization", "x-goog-api-key")}
+        if isinstance(self, GeminiClient):
+            seen["thinking_config"] = self.thinking_config
+        json.dumps(messages)
+        return {"content": "July 5", "finish_reason": "stop"}, {"total": 10, "input": 8, "output": 2}
 
     monkeypatch.setattr("polarsen.common.chat.search_close_messages", fake_search)
-    monkeypatch.setattr(patch_target, fake_fetch)
+    monkeypatch.setattr(expected_cls, "complete_chat", fake_complete_chat)
 
-    async def _run():
-        chat_session = ChatSession.get_session(model_name=model_name, api_key="provider-key", rag_api_key="rag-key")
-        async with niquests.AsyncSession() as http:
-            resp, debug = await chat_session.ask_rag(
-                conn=cast(asyncpg.Connection, mock.MagicMock()),
-                session=http,
-                chat_id=1,
-                question="When?",
-                user="bob",
-            )
-            assert "Authorization" not in http.headers and "x-goog-api-key" not in http.headers
-            return resp, debug
-
-    resp, debug = asyncio.run(_run())
+    chat_session = ChatSession.get_session(model_name=model_name, api_key="provider-key", rag_api_key="rag-key")
+    resp, debug = asyncio.run(
+        chat_session.ask_rag(
+            conn=cast(asyncpg.Connection, mock.MagicMock()),
+            chat_id=1,
+            question="When?",
+            user="bob",
+        )
+    )
     assert resp == "July 5"
     assert debug["results"] == fake_results
-    assert seen_headers.get(expected_header[0]) == expected_header[1]
-    assert forbidden_header not in seen_headers
+    assert seen["cls"] is expected_cls
+    assert seen["model"] == expected_model
+    assert seen["max_redirects"] == 0
+    headers = cast(dict[str, str], seen["headers"])
+    assert headers.get(expected_header[0]) == expected_header[1]
+    assert forbidden_header not in headers
+    if expected_cls is GeminiClient:
+        assert seen.get("thinking_config") == expected_thinking
+
+
+@pytest.mark.parametrize(
+    "raw,expected,ctx",
+    [
+        pytest.param(
+            '```json\n[{"title": "Trip", "summary": "Plan", "ids": ["12", 13.0]}]\n```',
+            [{"title": "Trip", "summary": "Plan", "ids": [12, 13]}],
+            nullcontext(),
+            id="lax-llm-id-coercion",
+        ),
+        pytest.param("not-json", None, pytest.raises(JsonResponseError), id="invalid-json"),
+        pytest.param('{"title": "Missing keys"}', None, pytest.raises(JsonResponseError), id="missing-fields"),
+    ],
+)
+def test_parse_json_response(raw: str, expected: list[ConversationSegResult] | None, ctx):
+    """Regression: LLM JSON with stringified/float IDs validates under msgspec lax mode."""
+    with ctx:
+        result, _ = parse_json_response(raw, model=ConversationSegResult)
+        assert result == expected
+
+
+@pytest.mark.parametrize(
+    "body,expected_id",
+    [
+        pytest.param(b"null", None, id="unknown-user-null"),
+        pytest.param(
+            b'{"id":7,"first_name":"A","last_name":null,"chats":[],"api_keys":null,"meta":null,"uploads":[]}',
+            7,
+            id="existing-user",
+        ),
+    ],
+)
+def test_bot_fetch_user_handles_null_json(monkeypatch: pytest.MonkeyPatch, body: bytes, expected_id: int | None):
+    """Regression: GET /users returning 200 null must decode to None instead of crashing msgspec."""
+    resp = niquests.Response()
+    resp.status_code = 200
+    resp._content = body
+
+    async def fake_get(self, *_args, **_kwargs):
+        return resp
+
+    monkeypatch.setattr(niquests.AsyncSession, "get", fake_get)
+    user = asyncio.run(bot_data.User.fetch_user(123))
+    assert (user["id"] if user else None) == expected_id
+
+
+@pytest.mark.parametrize(
+    "model_name,api_key,scaleway_env,padwan_env,ctx",
+    [
+        pytest.param("gpt-4.1", "", None, None, pytest.raises(ValueError, match="empty"), id="empty-caller-key"),
+        pytest.param(
+            "Qwen/Qwen3-32B",
+            None,
+            None,
+            "padwan-secret",
+            pytest.raises(ValueError, match="SCALEWAY_API_KEY"),
+            id="scaleway-missing-no-padwan-fallback",
+        ),
+        pytest.param("Qwen/Qwen3-32B", None, "scw-key", "padwan-secret", nullcontext(), id="scaleway-explicit-env"),
+    ],
+)
+def test_create_llm_client_credential_guards(
+    monkeypatch: pytest.MonkeyPatch,
+    model_name: str,
+    api_key: str | None,
+    scaleway_env: str | None,
+    padwan_env: str | None,
+    ctx,
+):
+    monkeypatch.setattr("polarsen.env.SCALEWAY_API_KEY", scaleway_env)
+    if padwan_env:
+        monkeypatch.setenv("PADWAN_API_KEY", padwan_env)
+    else:
+        monkeypatch.delenv("PADWAN_API_KEY", raising=False)
+    with ctx:
+        client = create_llm_client(model_name, api_key=api_key)
+        assert client.api_key == scaleway_env
+
+
+def test_conflicting_model_and_agent_raises():
+    with pytest.raises(ValueError, match="Conflicting sources"):
+        get_source_from_model(model_name="gemini-2.5-flash", agent_name="discussion")
+
+
+def test_chat_session_rejects_null_completion(monkeypatch: pytest.MonkeyPatch):
+    async def fake_complete_chat(_self, _messages, **_kwargs):
+        return {"content": None, "finish_reason": "content_filter"}, {"total": 5, "input": 5, "output": 0}
+
+    monkeypatch.setattr(OpenAIClient, "complete_chat", fake_complete_chat)
+    session = ChatSession.get_session("gpt-4.1", rag_api_key="rag", api_key="key")
+    with pytest.raises(ValueError, match="Empty response"):
+        asyncio.run(session.ask([{"role": "user", "content": "hi"}]))
+    assert session.messages == []
+
+
+def test_mistral_fetch_embeddings_sorts_by_index(monkeypatch: pytest.MonkeyPatch):
+    resp = niquests.Response()
+    resp.status_code = 200
+    resp._content = json.dumps(
+        {
+            "data": [{"index": 1, "embedding": [2.0]}, {"index": 0, "embedding": [1.0]}],
+            "usage": {"total_tokens": 4, "prompt_tokens": 4},
+        }
+    ).encode()
+
+    async def fake_post(_self, *_args, **_kwargs):
+        return resp
+
+    monkeypatch.setattr(niquests.AsyncSession, "post", fake_post)
+    vecs, token = asyncio.run(mistral.fetch_embeddings(["a", "b"], api_key="m-key"))
+    assert vecs == [[1.0], [2.0]]
+    assert token == {"total": 4, "input": 4, "output": 0}
