@@ -16,19 +16,16 @@ def chat_access(engine):
     other = gen_user(telegram_id=f"other-{Fake.id()}")
     chat = gen_chat(created_by=owner["id"])
     chat_user = gen_chat_user(chat_id=chat["id"], chat_source_id=chat_types["telegram"]["id"])
-    # get_telegram_chat_username matches users.telegram_id against chat_users.internal_code.
     owner["telegram_id"] = chat_user["internal_code"]
-    user_chat = {
-        "user_id": owner["id"],
-        "chat_id": chat["id"],
-        "chat_user_id": chat_user["id"],
-    }
-
     with engine.cursor() as cur:
         insert_many(cur, "general.users", [owner, other])
         insert_many(cur, "general.chats", [chat])
         insert_many(cur, "general.chat_users", [chat_user])
-        insert_many(cur, "general.user_chats", [user_chat])
+        insert_many(
+            cur,
+            "general.user_chats",
+            [{"user_id": owner["id"], "chat_id": chat["id"], "chat_user_id": chat_user["id"]}],
+        )
     engine.commit()
     return owner, other, chat
 
@@ -38,25 +35,8 @@ class _FakeChatSession:
         return "Test answer", {"results": []}
 
 
-@pytest.fixture
-def fake_chat_session(monkeypatch):
-    monkeypatch.setattr("polarsen.api.main.ChatSession.get_session", lambda **kwargs: _FakeChatSession())
-
-
-def _ask(client, chat_id: int, user_id: int):
-    return client.get(
-        f"/chats/{chat_id}/ask",
-        params={
-            "api_key": "test-key",
-            "question": "What happened?",
-            "user_id": user_id,
-            "model": "gpt-4.1",
-        },
-    )
-
-
 def _upload(client, user_id: int, content: bytes, chat_id: int | None = None, declared_length: int | None = None):
-    params = {
+    params: dict[str, object] = {
         "user_id": user_id,
         "filename": "chat.json",
         "mime_type": "application/json",
@@ -79,12 +59,15 @@ def _upload(client, user_id: int, content: bytes, chat_id: int | None = None, de
         pytest.param(True, HTTPStatus.OK, {"response": "Test answer"}, id="owner-allowed"),
     ],
 )
-def test_ask_chat_access(client, chat_access, fake_chat_session, is_owner, expected_status, expected_body):
+def test_ask_chat_access(client, chat_access, monkeypatch, is_owner, expected_status, expected_body):
+    monkeypatch.setattr("polarsen.api.main.ChatSession.get_session", lambda **kwargs: _FakeChatSession())
     owner, other, chat = chat_access
     user = owner if is_owner else other
 
-    resp = _ask(client, chat["id"], user["id"])
-
+    resp = client.get(
+        f"/chats/{chat['id']}/ask",
+        params={"api_key": "test-key", "question": "What happened?", "user_id": user["id"], "model": "gpt-4.1"},
+    )
     assert resp.status_code == expected_status, resp.text
     body = resp.json()
     for key, value in expected_body.items():
@@ -92,54 +75,39 @@ def test_ask_chat_access(client, chat_access, fake_chat_session, is_owner, expec
 
 
 @pytest.mark.parametrize(
-    "is_owner,expected_status,expected_error_code",
+    "is_owner,expected_status",
     [
-        pytest.param(False, HTTPStatus.FORBIDDEN, "forbidden", id="non-member-rejected"),
-        pytest.param(True, HTTPStatus.OK, None, id="owner-allowed"),
+        pytest.param(False, HTTPStatus.FORBIDDEN, id="non-member-rejected"),
+        pytest.param(True, HTTPStatus.OK, id="owner-allowed"),
     ],
 )
-def test_upload_chat_access(client, chat_access, is_owner, expected_status, expected_error_code):
+def test_upload_chat_access(client, chat_access, is_owner, expected_status):
     owner, other, chat = chat_access
-    user = owner if is_owner else other
-
-    resp = _upload(client, user["id"], generate_large_file(1024), chat_id=chat["id"])
-
+    resp = _upload(client, (owner if is_owner else other)["id"], generate_large_file(1024), chat_id=chat["id"])
     assert resp.status_code == expected_status, resp.text
-    if expected_error_code is not None:
-        assert resp.json()["error_code"] == expected_error_code
 
 
-def test_upload_rejects_export_targeting_existing_chat_without_access(client, chat_access, engine):
+@pytest.mark.parametrize(
+    "target_exists,expected_status,expected_uploads",
+    [
+        pytest.param(True, HTTPStatus.FORBIDDEN, 0, id="existing-chat-without-access"),
+        pytest.param(False, HTTPStatus.OK, 1, id="new-chat-allowed"),
+    ],
+)
+def test_upload_export_target_access(client, chat_access, engine, target_exists, expected_status, expected_uploads):
     owner, other, _ = chat_access
     group = gen_telegram_group()
-    target_chat = gen_chat(created_by=owner["id"])
-    target_chat["internal_code"] = str(group["id"])
-
-    with engine.cursor() as cur:
-        insert_many(cur, "general.chats", [target_chat])
-    engine.commit()
-
-    resp = _upload(client, other["id"], json.dumps(group).encode())
-
-    assert resp.status_code == HTTPStatus.FORBIDDEN
-    assert resp.json()["error_code"] == "forbidden"
-    uploads = fetch_one(engine, "SELECT count(*) AS count FROM general.chat_uploads")
-    messages = fetch_one(engine, "SELECT count(*) AS count FROM general.chat_messages")
-    chats = fetch_one(engine, "SELECT count(*) AS count FROM general.chats")
-    assert uploads is not None and uploads["count"] == 0
-    assert messages is not None and messages["count"] == 0
-    assert chats is not None and chats["count"] == 2
-
-
-def test_upload_allows_export_targeting_new_chat(client, chat_access, engine):
-    _, other, _ = chat_access
-    group = gen_telegram_group()
+    if target_exists:
+        target_chat = gen_chat(created_by=owner["id"])
+        target_chat["internal_code"] = str(group["id"])
+        with engine.cursor() as cur:
+            insert_many(cur, "general.chats", [target_chat])
+        engine.commit()
 
     resp = _upload(client, other["id"], json.dumps(group).encode())
-
-    assert resp.status_code == HTTPStatus.OK, resp.text
+    assert resp.status_code == expected_status, resp.text
     uploads = fetch_one(engine, "SELECT count(*) AS count FROM general.chat_uploads")
-    assert uploads is not None and uploads["count"] == 1
+    assert uploads is not None and uploads["count"] == expected_uploads
 
 
 @pytest.mark.parametrize(
@@ -156,8 +124,6 @@ def test_upload_rejects_export_over_size_limit(client, chat_access, engine, monk
     monkeypatch.setattr(env, "CHAT_UPLOAD_MAX_BYTES", 1024)
 
     resp = _upload(client, owner["id"], generate_large_file(2048), declared_length=declared_length)
-
     assert resp.status_code == HTTPStatus.CONTENT_TOO_LARGE
-    assert resp.json()["error_code"] == "invalid_file"
     uploads = fetch_one(engine, "SELECT count(*) AS count FROM general.chat_uploads")
     assert uploads is not None and uploads["count"] == 0

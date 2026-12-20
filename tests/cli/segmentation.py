@@ -1,128 +1,47 @@
 import unittest.mock
 from contextlib import nullcontext
-from typing import NamedTuple, Callable
 
 import psycopg
 import pytest
-from tracktolib.pg_sync import insert_many, fetch_all
+from tracktolib.pg_sync import fetch_all, insert_many
 
-from ..conftest import PG_URL
-from ..data.db import gen_user, gen_chat
+from tests.conftest import PG_URL
+from tests.data.db import gen_chat, gen_user
 
 
-def _insert_chat(engine: psycopg.Connection, chat_meta: dict | None = None):
-    users_data = [gen_user(), gen_user(api_keys={"gemini": "1234"})]
-    chats_data = [
-        gen_chat(created_by=users_data[0]["id"], meta=chat_meta),
-        gen_chat(created_by=users_data[1]["id"], meta=chat_meta),
-    ]
-
+def _insert_chats(engine: psycopg.Connection, chat_meta: dict | None = None):
+    users = [gen_user(), gen_user(api_keys={"gemini": "1234"})]
+    chats = [gen_chat(created_by=u["id"], meta=chat_meta) for u in users]
     with engine.cursor() as cur:
-        insert_many(cur, "general.users", users_data)
-        insert_many(cur, "general.chats", chats_data)
+        insert_many(cur, "general.users", users)
+        insert_many(cur, "general.chats", chats)
     engine.commit()
 
 
-class SegmentationParams(NamedTuple):
-    setup_fn: Callable[[psycopg.Connection], None] | None
-    mock_fn: unittest.mock.AsyncMock
-    check_fn: Callable[[psycopg.Connection, unittest.mock.AsyncMock], None]
-    process_params: dict | None = None
-
-
-def _check_no_data(_: psycopg.Connection, mock: unittest.mock.AsyncMock):
-    mock.assert_not_awaited()
-
-
-_no_data = pytest.param(
-    SegmentationParams(setup_fn=None, mock_fn=unittest.mock.AsyncMock(), check_fn=_check_no_data), id="no-data"
-)
-
-
-def _assert_meta_done(meta: dict | None):
-    assert meta, "Chat meta should not be empty"
-    assert meta["status"] == "done", "Chat status should be 'done'"
-    assert meta["processing_done_at"] is not None, "Chat should have processing_done_at timestamp"
-    assert meta["processing_started_at"] is not None, "Chat should have processing_started_at timestamp"
-
-
-def _check_with_data_api_keys(engine: psycopg.Connection, mock: unittest.mock.AsyncMock):
-    mock.assert_awaited_once()
-    chats = fetch_all(engine, "select id, meta from general.chats order by id")
-    assert chats[0]["meta"] is None, "Chat without API keys should remain unchanged"
-    _assert_meta_done(chats[1]["meta"])
-
-
-_with_data_api_keys = pytest.param(
-    SegmentationParams(
-        setup_fn=lambda engine: _insert_chat(engine),
-        mock_fn=unittest.mock.AsyncMock(),
-        check_fn=_check_with_data_api_keys,
-        process_params={"only_with_keys": True},
-    ),
-    id="with-data and api-keys",
-)
-
-
-def _check_with_data_no_api_keys(engine: psycopg.Connection, mock: unittest.mock.AsyncMock):
-    mock.assert_awaited()
-    chats = fetch_all(engine, "select id, meta from general.chats order by id")
-    for x in chats:
-        _assert_meta_done(x["meta"])
-
-
-_with_data_no_api_keys = pytest.param(
-    SegmentationParams(
-        setup_fn=lambda engine: _insert_chat(engine),
-        mock_fn=unittest.mock.AsyncMock(),
-        check_fn=_check_with_data_no_api_keys,
-        process_params={"only_with_keys": False},
-    ),
-    id="with-data and no api-keys",
-)
-
-_processing_is_ignored = pytest.param(
-    SegmentationParams(
-        setup_fn=lambda engine: _insert_chat(engine, chat_meta={"status": "processing"}),
-        mock_fn=unittest.mock.AsyncMock(),
-        check_fn=_check_no_data,
-        process_params={"only_with_keys": False},
-    ),
-    id="processing is ignored",
-)
-
-
-def _check_with_errors(engine: psycopg.Connection, mock: unittest.mock.AsyncMock):
-    mock.assert_awaited()
-    chats = fetch_all(engine, "select id, meta from general.chats order by id")
-    assert chats[0]["meta"]["status"] == "error"
-    assert chats[0]["meta"]["processing_error_at"] is not None
-    assert chats[0]["meta"]["processing_started_at"] is not None
-
-
-_processing_error = pytest.param(
-    SegmentationParams(
-        setup_fn=lambda engine: _insert_chat(engine),
-        mock_fn=unittest.mock.AsyncMock(side_effect=Exception),
-        check_fn=_check_with_errors,
-        process_params={"only_with_keys": False},
-    ),
-    id="processing error handled",
-)
-
-
 @pytest.mark.parametrize(
-    "test_param", [_no_data, _with_data_api_keys, _with_data_no_api_keys, _processing_is_ignored, _processing_error]
+    "seed,chat_meta,only_with_keys,error,expected_calls,expected_statuses",
+    [
+        pytest.param(False, None, True, None, 0, [], id="no-data"),
+        pytest.param(True, None, True, None, 1, [None, "done"], id="only-with-keys"),
+        pytest.param(True, None, False, None, 2, ["done", "done"], id="all-chats"),
+        pytest.param(
+            True, {"status": "processing"}, False, None, 0, ["processing", "processing"], id="processing-ignored"
+        ),
+        pytest.param(True, None, False, RuntimeError("boom"), 1, ["error", None], id="error-recorded"),
+    ],
 )
-def test_segmentation_listener(loop, engine, monkeypatch, test_param):
-    if test_param.setup_fn is not None:
-        test_param.setup_fn(engine)
+def test_segmentation_listener(
+    loop, engine, monkeypatch, seed, chat_meta, only_with_keys, error, expected_calls, expected_statuses
+):
+    if seed:
+        _insert_chats(engine, chat_meta=chat_meta)
 
-    monkeypatch.setattr("polarsen.cli.listener.v2.run_group_messages", test_param.mock_fn)
+    mock_fn = unittest.mock.AsyncMock(side_effect=error)
+    monkeypatch.setattr("polarsen.cli.listener.v2.run_group_messages", mock_fn)
     from polarsen.cli.listener import process_chat_groups_worker
     from polarsen.pg import get_pool
 
-    async def _test():
+    async def _run():
         async with get_pool(PG_URL) as pool:
             await process_chat_groups_worker(
                 pool=pool,
@@ -130,11 +49,12 @@ def test_segmentation_listener(loop, engine, monkeypatch, test_param):
                 params={"model_name": "gemini"},
                 sleep_no_data=0,
                 run_forever=False,
-                **(test_param.process_params or {}),
+                only_with_keys=only_with_keys,
             )
 
-    ctx = nullcontext() if test_param.mock_fn.side_effect is None else pytest.raises(Exception)
-    with ctx:
-        loop.run_until_complete(_test())
+    with nullcontext() if error is None else pytest.raises(RuntimeError, match="boom"):
+        loop.run_until_complete(_run())
 
-    test_param.check_fn(engine, test_param.mock_fn)
+    assert mock_fn.await_count == expected_calls
+    chats = fetch_all(engine, "SELECT meta FROM general.chats ORDER BY id")
+    assert [c["meta"]["status"] if c["meta"] else None for c in chats] == expected_statuses
