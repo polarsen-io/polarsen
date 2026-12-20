@@ -11,9 +11,9 @@ from polarsen import env
 ROOT = Path(__file__).resolve().parents[1]
 
 CREDENTIALS = [
-    ("PG_PASSWORD", "get_pg_password"),
-    ("S3_ACCESS_KEY_ID", "get_s3_access_key_id"),
-    ("S3_SECRET_ACCESS_KEY", "get_s3_secret_access_key"),
+    pytest.param("PG_PASSWORD", "get_pg_password", id="pg-password"),
+    pytest.param("S3_ACCESS_KEY_ID", "get_s3_access_key_id", id="s3-access-key-id"),
+    pytest.param("S3_SECRET_ACCESS_KEY", "get_s3_secret_access_key", id="s3-secret-access-key"),
 ]
 
 
