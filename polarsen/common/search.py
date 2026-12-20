@@ -1,13 +1,17 @@
 import datetime as dt
+from collections.abc import Awaitable, Callable
 from typing import TypedDict
 
 import asyncpg
 import pydantic
 from niquests import AsyncSession
 
+from polarsen.db import UsageToken
 from .models import mistral
 
-_EMBEDDINGS_FNS = {"mistral": mistral.fetch_embeddings}
+type EmbeddingsFn = Callable[[AsyncSession, str | list[str]], Awaitable[tuple[list[list[float]], UsageToken]]]
+
+_EMBEDDINGS_FNS: dict[str, EmbeddingsFn] = {"mistral": mistral.fetch_embeddings}
 
 _SEARCH_EMBEDDINGS_QUERY = """
                            select group_id,
@@ -17,19 +21,23 @@ _SEARCH_EMBEDDINGS_QUERY = """
                                   (g.meta ->> 'day')::date as day,
                                   _messages.messages
                            from ai.mistral_group_embeddings
-                                    left join ai.message_group g on g.id = group_id
+                                    left join ai.message_groups g on g.id = group_id
                                     left join lateral (
-                               select jsonb_agg(
-                                              jsonb_build_object(
-                                                      'id', cm.id,
-                                                      'user', cu.username,
-                                                      'message', cm.message,
-                                                      'sent_at', (cm.sent_at at time zone 'UTC')::text,
-                                                      'reply_to_id', cm.reply_to_id
-                                              )
+                               select coalesce(
+                                              jsonb_agg(
+                                                      jsonb_build_object(
+                                                              'id', cm.id,
+                                                              'user', cu.username,
+                                                              'message', cm.message,
+                                                              'sent_at', (cm.sent_at at time zone 'UTC')::text,
+                                                              'reply_to_id', cm.reply_to_id
+                                                      )
+                                              ),
+                                              '[]'::jsonb
                                       ) as messages
                                from ai.message_group_chats mgc
-                                        left join general.chat_messages cm on cm.id = mgc.msg_id
+                                        join general.chat_messages cm
+                                             on cm.id = mgc.msg_id and cm.chat_id = g.chat_id
                                         left join general.chat_users cu on cu.id = cm.chat_user_id
                                where mgc.group_id = g.id
 
@@ -93,6 +101,6 @@ async def search_close_messages(
     limit: int = 3,
 ) -> list[CloseEmbedding]:
     embeddings_fn = _EMBEDDINGS_FNS[model_name]
-    embedding, nb_tokens = await embeddings_fn(session, question)
-    results = await conn.fetch(_SEARCH_EMBEDDINGS_QUERY, embedding, limit, chat_id)
+    embeddings, _ = await embeddings_fn(session, question)
+    results = await conn.fetch(_SEARCH_EMBEDDINGS_QUERY, embeddings[0], limit, chat_id)
     return [_CloseEmbeddingType.validate_python(dict(x)) for x in results]

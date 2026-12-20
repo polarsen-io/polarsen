@@ -154,19 +154,24 @@ class MistralChatSession(ChatSession):
             limit=limit,
         )
         summaries = fmt_summaries(search_results)
-        messages = [
-            mistral_models.SystemMessage(content=ASK_SYSTEM_PROMPT),
-            mistral_models.AssistantMessage(content=fmt_context_message(summaries, user)),
-            mistral_models.UserMessage(content=f"[QUESTION]{question}[/QUESTION]"),
+        import mistralai.client.models as mistral_models
+
+        messages: list[mistral_models.MessagesTypedDict] = [
+            mistral_models.SystemMessageTypedDict(role="system", content=ASK_SYSTEM_PROMPT),
+            mistral_models.AssistantMessageTypedDict(role="assistant", content=fmt_context_message(summaries, user)),
+            mistral_models.UserMessageTypedDict(role="user", content=f"[QUESTION]{question}[/QUESTION]"),
         ]
         response = await self.ask(session=session, messages=messages)
         debug_data = {"results": search_results}
         return response, debug_data
 
     async def ask(self, session: niquests.AsyncSession, messages: Sequence[mistral_models.MessagesTypedDict]):
+        import mistralai.client.models as mistral_models
+
         self.messages += messages
         request = mistral_models.ChatCompletionRequestTypedDict(messages=self.messages, model=self.model_name)
-        resp, token, _ = await mistral.fetch_completion(session, request)
+        with set_auth_headers(session, self.api_key, source=self.model_source):
+            resp, token, _ = await mistral.fetch_completion(session, request)
         self.messages.append(mistral_models.AssistantMessageTypedDict(role="assistant", content=resp))
         self.set_token(token)
         return resp
@@ -206,6 +211,7 @@ class GeminiChatSession(ChatSession):
             limit=limit,
         )
         summaries = fmt_summaries(search_results)
+        from google.genai import types as genai_types
 
         messages = [
             genai_types.Content(
@@ -247,6 +253,8 @@ class GeminiChatSession(ChatSession):
         seed: int | None = None,
         disable_thinking: bool = True,
     ):
+        from google.genai import types as genai_types
+
         if is_thinking_only_model(self.model_name) and disable_thinking:
             # If the model is a thinking-only model, we disable thinking
             disable_thinking = False
@@ -257,10 +265,10 @@ class GeminiChatSession(ChatSession):
             seed=seed,
             thinking_config=genai_types.ThinkingConfig(thinking_budget=0) if disable_thinking else None,
         )
-        session.headers.pop("Authorization", None)  # Remove any existing Authorization header
-        resp, token, payload = await gemini.fetch_completion(
-            session, model=self.model_name, config=config, contents=messages
-        )
+        with set_auth_headers(session, self.api_key, source=self.model_source):
+            resp, token, _payload = await gemini.fetch_completion(
+                session, model=self.model_name, config=config, contents=messages
+            )
         self.messages.append(
             genai_types.Content(
                 role="model",
@@ -328,6 +336,8 @@ class OpenAIChatSession(ChatSession):
             limit=limit,
         )
         summaries = fmt_summaries(search_results)
+        from openai.types import chat as openai_types
+
         messages: list[openai_types.ChatCompletionMessageParam] = [
             openai_types.ChatCompletionSystemMessageParam(
                 content=ASK_SYSTEM_PROMPT,
@@ -347,12 +357,15 @@ class OpenAIChatSession(ChatSession):
         return response, debug_data
 
     async def ask(self, session: niquests.AsyncSession, messages: list[openai_types.ChatCompletionMessageParam]):
+        from openai.types import chat as openai_types
+
         self.messages += messages
         if self.endpoint is None:
             raise ValueError("Endpoint is not set for OpenAIChatSession")
-        resp, token, _ = await openai.fetch_chat_completion(
-            session, model=self.model_name, messages=messages, endpoint=self.endpoint
-        )
+        with set_auth_headers(session, self.api_key, source=self.model_source):
+            resp, token, _ = await openai.fetch_chat_completion(
+                session, model=self.model_name, messages=messages, endpoint=self.endpoint
+            )
         self.messages.append(
             openai_types.ChatCompletionAssistantMessageParam(
                 role="assistant",
@@ -368,15 +381,26 @@ class OpenAIChatSession(ChatSession):
 
 
 @contextlib.contextmanager
-def set_auth_headers(session: niquests.AsyncSession, api_key: str):
-    auth = session.headers.get("Authorization")
+def set_auth_headers(session: niquests.AsyncSession, api_key: str, source: AISource = "openai"):
+    """Temporarily set provider auth headers on session and restore previous values on exit."""
     if api_key is None:
         raise ValueError("API key is not set")
-    session.headers["Authorization"] = f"Bearer {api_key}"
+    prev_auth = session.headers.get("Authorization")
+    prev_goog = session.headers.get("x-goog-api-key")
+    if source == "gemini":
+        session.headers.pop("Authorization", None)
+        session.headers["x-goog-api-key"] = api_key
+    else:
+        session.headers.pop("x-goog-api-key", None)
+        session.headers["Authorization"] = f"Bearer {api_key}"
     try:
         yield
     finally:
-        if auth is None:
+        if prev_auth is None:
             session.headers.pop("Authorization", None)
         else:
-            session.headers["Authorization"] = auth
+            session.headers["Authorization"] = prev_auth
+        if prev_goog is None:
+            session.headers.pop("x-goog-api-key", None)
+        else:
+            session.headers["x-goog-api-key"] = prev_goog

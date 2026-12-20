@@ -88,20 +88,22 @@ async def gen_groups_embeddings(
     """Bulk generate embeddings for a given group and save them to the database."""
     source, _, _ = setup_session_model(session=session, model_name=model_name)
 
-    # We want to group calls by user to make sure the tracking of tokens is correct
-    for user_id, user_groups in itertools.groupby(groups, key=lambda g: g["user_id"]):
-        all_inputs = [_get_embed_input_from_group(group) for group in user_groups]
+    # Group by user so token usage is tracked per user (sort first since groupby only merges adjacent keys)
+    sorted_groups = sorted(groups, key=lambda g: g["user_id"])
+    for user_id, user_groups in itertools.groupby(sorted_groups, key=lambda g: g["user_id"]):
+        user_groups_list = list(user_groups)
+        all_inputs = [_get_embed_input_from_group(group) for group in user_groups_list]
         if source == "mistral":
             embeddings, tokens = await mistral.fetch_embeddings(session, inputs=all_inputs)
-            if len(groups) != len(embeddings):
+            if len(user_groups_list) != len(embeddings):
                 raise ValueError(
-                    f"Number of embeddings {len(embeddings)} does not match number of groups {len(all_inputs)}"
+                    f"Number of embeddings {len(embeddings)} does not match number of groups {len(user_groups_list)}"
                 )
-            embeddings = [
+            embedding_records = [
                 MistralGroupEmbeddings(group_id=group["id"], embedding=embedding)
-                for group, embedding in zip(groups, embeddings)
+                for group, embedding in zip(user_groups_list, embeddings)
             ]
-            await MistralGroupEmbeddings.bulk_save(conn, embeddings=embeddings)
+            await MistralGroupEmbeddings.bulk_save(conn, embeddings=embedding_records)
         else:
             raise ValueError(
                 f"Source {source!r} (model: {model_name!r}) is not yet supported for embeddings generation"
@@ -118,7 +120,7 @@ async def gen_group_embeddings(
     api_key: str | None = None,
 ):
     """Generate embeddings for a given group and save them to the database."""
-    inputs = [group["title"], group["summary"]] + group["messages"]
+    inputs = [_get_embed_input_from_group(group)]
     source, _, _ = setup_session_model(session=session, model_name=model_name, api_key=api_key)
     if source == "mistral":
         embeddings, tokens = await mistral.fetch_embeddings(session, inputs=inputs)

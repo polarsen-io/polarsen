@@ -62,6 +62,8 @@ async def fetch_completion(
     response = await session.post(
         f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
         json=payload,
+        # Prevent forwarding x-goog-api-key across cross-origin redirects
+        allow_redirects=False,
     )
     data = _check_resp(response)
     candidate = data["candidates"][0]

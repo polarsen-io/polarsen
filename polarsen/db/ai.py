@@ -157,7 +157,7 @@ class MessageGroup(TableID):
         )
         if _id is None:
             _id = await conn.fetchval(
-                "SELECT id FROM ai.message_group WHERE internal_code = $1 and group_method_id = $2",
+                "SELECT id FROM ai.message_groups WHERE internal_code = $1 and group_method_id = $2",
                 self.internal_code,
                 self.group_method_id,
             )
@@ -225,6 +225,15 @@ class MistralGroupEmbeddings(TableID):
                             last_processed_at = EXCLUDED.last_processed_at
                          """,
         )
+
+    @staticmethod
+    async def get_embedded_group_ids(conn: asyncpg.Connection, group_ids: list[int]) -> set[int]:
+        """Return the subset of group_ids that already have stored embeddings."""
+        rows = await conn.fetch(
+            "SELECT group_id FROM ai.mistral_group_embeddings WHERE group_id = ANY($1)",
+            group_ids,
+        )
+        return {row["group_id"] for row in rows}
 
 
 RequestType = Literal["chat", "embedding", "completion"]

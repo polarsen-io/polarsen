@@ -11,7 +11,7 @@ import niquests
 from polarsen.ai.conversations import v2
 from polarsen.ai.embeddings import gen_groups_embeddings, DEFAULT_EMBEDDING_MODEL, EmbeddingGroup, EmbeddingGroupAdapter
 from polarsen.common.utils import get_source_from_model, AISource
-from polarsen.db import DbChat, MessageGroup
+from polarsen.db import DbChat, MessageGroup, MistralGroupEmbeddings
 from polarsen.logs import logs, WorkerLoggerAdapter
 from .ingest import process_uploads
 
@@ -221,7 +221,13 @@ async def process_embeddings_worker(
                         await gen_groups_embeddings(conn, session, groups=_groups, model_name=embedding_model)
                     except Exception as e:
                         worker_log.error(f"Error processing {len(_groups)} groups: {e}")
-                        await MessageGroup.set_processing_error(conn, _group_ids, message=str(e))
+                        # Keep already-embedded groups marked done when a later user's batch fails
+                        done_ids = await MistralGroupEmbeddings.get_embedded_group_ids(conn, _group_ids)
+                        if done_ids:
+                            await MessageGroup.set_processing_done(conn, list(done_ids))
+                        failed_ids = [gid for gid in _group_ids if gid not in done_ids]
+                        if failed_ids:
+                            await MessageGroup.set_processing_error(conn, failed_ids, message=str(e))
                         _processing_ids = None  # Clear to prevent reset in outer except block
                         if not run_forever:
                             raise e
