@@ -4,6 +4,7 @@ from contextlib import asynccontextmanager, nullcontext
 from pathlib import Path
 from unittest import mock
 
+import pytest
 from piou import Password
 
 from polarsen.cli.db import _setup_db
@@ -22,7 +23,7 @@ async def _fake_get_conn(*_args, **_kwargs):
     yield _FakeConn()
 
 
-def _run_setup(tmp_path: Path, pg_database: str):
+def _run_setup(tmp_path: Path, pg_database: str) -> tuple[Path, Path]:
     args_path = tmp_path / "createdb-args.txt"
     marker_path = tmp_path / "injected"
 
@@ -53,16 +54,17 @@ def _run_setup(tmp_path: Path, pg_database: str):
     return args_path, marker_path
 
 
-def test_createdb_receives_database_name_as_argv(tmp_path: Path):
-    args_path, _ = _run_setup(tmp_path, "polarsen_test")
+@pytest.mark.parametrize(
+    "database_name",
+    [
+        pytest.param("polarsen_test", id="normal-name"),
+        pytest.param("x; touch {marker}", id="shell-metacharacters"),
+    ],
+)
+def test_createdb_receives_database_name_as_argv(tmp_path: Path, database_name: str):
+    db_name = database_name.format(marker=tmp_path / "injected")
 
-    assert args_path.read_text().splitlines() == ["polarsen_test"]
-
-
-def test_createdb_does_not_execute_injected_shell_command(tmp_path: Path):
-    database_name = f"x; touch {tmp_path / 'injected'}"
-
-    args_path, marker_path = _run_setup(tmp_path, database_name)
+    args_path, marker_path = _run_setup(tmp_path, db_name)
 
     assert not marker_path.exists()
-    assert args_path.read_text().splitlines() == [database_name]
+    assert args_path.read_text().splitlines() == [db_name]

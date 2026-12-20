@@ -1,5 +1,6 @@
 import json
 from http import HTTPStatus
+from typing import LiteralString, cast
 
 import pytest
 from tracktolib.pg_sync import insert_many, fetch_one
@@ -118,7 +119,8 @@ class TestUsers:
         resp_data = resp.json()
 
         fields = list(payload.keys())
-        fields_str = ", ".join(fields)
+        # Keys come from the test payloads, not user input
+        fields_str = cast(LiteralString, ", ".join(fields))
 
         # Verify user was created in database
         user_in_db = fetch_one(engine, f"SELECT {fields_str} from general.users WHERE id = %s", resp_data["id"])
@@ -143,6 +145,22 @@ class TestUsers:
             "chats": [],
             "uploads": [],
         }
+
+    @pytest.mark.usefixtures("add_user")
+    @pytest.mark.parametrize(
+        "params,expected_status,expect_user",
+        [
+            pytest.param(lambda u: {"telegram_id": u["telegram_id"]}, HTTPStatus.OK, True, id="known"),
+            pytest.param(lambda u: {"telegram_id": "user-unknown"}, HTTPStatus.OK, False, id="unknown"),
+            pytest.param(lambda u: {}, HTTPStatus.UNPROCESSABLE_ENTITY, False, id="missing"),
+        ],
+    )
+    def test_get_user_by_telegram_id(self, client, telegram_user, params, expected_status, expect_user):
+        resp = client.get("/users", params=params(telegram_user))
+        assert resp.status_code == expected_status, resp.text
+        if expected_status == HTTPStatus.OK:
+            body = resp.json()
+            assert (body["id"] if body else None) == (telegram_user["id"] if expect_user else None)
 
     @pytest.mark.usefixtures("add_user", "add_uploads")
     def test_get_users(self, client, telegram_user, telegram_uploads):
