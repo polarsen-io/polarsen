@@ -1,6 +1,5 @@
 import os
 from contextlib import asynccontextmanager
-from typing import Any
 import asyncpg
 from collections.abc import Mapping
 
@@ -268,7 +267,7 @@ async def _get_models() -> list[AIModel]:
 
 @app.exception_handler(APIException)
 async def api_exception_handler(_: Request, exc: APIException):
-    content: dict[str, Any] = {
+    content: dict[str, object] = {
         "error_code": exc.error_code,
         "reason": exc.reason,
     }

@@ -1,5 +1,5 @@
 import os
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, cast
 
 if TYPE_CHECKING:
     from sentry_sdk.types import Breadcrumb, BreadcrumbHint, Event, Hint
@@ -15,25 +15,30 @@ capture_exception = None
 
 
 def _strip_query(url: str) -> str:
+    """Return a URL without its query string."""
     return url.split("?", 1)[0]
 
 
 def scrub_event(event: "Event", _hint: "Hint") -> "Event":
     """Drop query strings and bodies: they carry API keys and user questions (e.g. /chats/{id}/ask)."""
-    request = cast(dict[str, Any], event).get("request")
+    event_map = cast(dict[str, object], event)
+    request = event_map.get("request")
     if isinstance(request, dict):
         request.pop("query_string", None)
         request.pop("data", None)
         if isinstance(request.get("url"), str):
             request["url"] = _strip_query(request["url"])
-    for crumb in (cast(dict[str, Any], event).get("breadcrumbs") or {}).get("values", []):
-        scrub_breadcrumb(crumb, {})
+    breadcrumbs = event_map.get("breadcrumbs")
+    if isinstance(breadcrumbs, dict):
+        for crumb in breadcrumbs.get("values", []):
+            if isinstance(crumb, dict):
+                scrub_breadcrumb(crumb, {})
     return event
 
 
 def scrub_breadcrumb(crumb: "Breadcrumb", _hint: "BreadcrumbHint") -> "Breadcrumb":
     """Drop query strings from HTTP client breadcrumbs (the bot calls the API with api_key in the query)."""
-    data = cast(dict[str, Any], crumb).get("data")
+    data = crumb.get("data")
     if isinstance(data, dict):
         data.pop("http.query", None)
         if isinstance(data.get("url"), str):

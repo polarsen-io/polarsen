@@ -1,6 +1,5 @@
 import textwrap
 from enum import Enum
-from typing import Any
 
 import asyncpg
 from pydantic import TypeAdapter
@@ -21,7 +20,7 @@ def check_32_bit(n):
     return n < 1 << 31
 
 
-def coerce_str_to_int(data: Any) -> int:
+def coerce_str_to_int(data: int | str | None) -> int:
     if data is None:
         return -1
     try:
