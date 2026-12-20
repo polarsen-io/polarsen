@@ -7,6 +7,7 @@ from collections.abc import AsyncIterator, Mapping
 from fastapi import APIRouter, FastAPI, Depends, Query, Request
 from fastapi.responses import JSONResponse
 from starlette import status
+from tracktolib.utils import BytesBuffer
 
 from polarsen.common.chat import ChatSession, set_auth_headers
 from polarsen.logs import logs
@@ -149,18 +150,16 @@ async def _ask_question(
 
 async def _read_export_body(request: Request, max_bytes: int) -> bytes:
     """Read the export body, rejecting it as soon as it grows past max_bytes."""
-    chunks: list[bytes] = []
-    size = 0
+    buf = BytesBuffer()
     async for chunk in request.stream():
-        size += len(chunk)
-        if size > max_bytes:
+        if len(buf) + len(chunk) > max_bytes:
             raise APIException(
                 status_code=status.HTTP_413_CONTENT_TOO_LARGE,
                 reason=f"Export exceeds the {max_bytes} byte upload limit",
                 error_code=ErrorCode.invalid_file,
             )
-        chunks.append(chunk)
-    return b"".join(chunks)
+        buf.put(chunk)
+    return buf.get_all()
 
 
 async def _iter_body(content: bytes) -> AsyncIterator[bytes]:
