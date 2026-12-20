@@ -156,9 +156,9 @@ _USERS: dict[int, User] = {}  # Cache for users loaded from the API
 def _check_response(resp: niquests.Response) -> bytes:
     try:
         resp.raise_for_status()
-    except HTTPError as e:
+    except HTTPError:
         logs.error(f"API request failed with status {resp.status_code}")
-        raise e
+        raise HTTPError(f"API request failed with status {resp.status_code}", response=resp) from None
     return resp.content or b""
 
 

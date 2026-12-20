@@ -154,7 +154,11 @@ class ChatSession:
             disable_thinking=disable_thinking,
         ) as client:
             chat_resp, token = await client.complete_chat(pending)
-        content = chat_resp["content"] or ""
-        self.messages = [*pending, {"role": "assistant", "content": content}]
+        content = chat_resp["content"]
+        if content is None:
+            raise ValueError(
+                f"Empty response from model {self.model_name!r} (finish_reason={chat_resp.get('finish_reason')!r})"
+            )
+        self.messages.extend([*messages, {"role": "assistant", "content": content}])
         self.set_token(token)
         return content

@@ -11,7 +11,7 @@ from padwan_ai import ChatMessage, GeminiClient, GrokClient, MistralClient, Open
 from padwan_ai.gemini.models import CompletionBody, GenerationConfig
 from rich.progress import track
 
-from polarsen.common.models import mistral
+from polarsen.common.models import gemini, mistral
 from polarsen.common.models.utils import parse_json_response
 from polarsen.common.utils import AISource, get_source_from_model, open_llm_client
 from polarsen.db import GroupMethod, MessageGroup, MessageGroupChat, Requests, UsageToken, get_unique_identifier
@@ -158,6 +158,7 @@ async def _fetch_segmentation(
             content = "".join(p.get("text", "") for p in parts if not p.get("thought"))
             return content, token, dict(body)
 
+        extra_params: dict[str, object] | None = None
         if isinstance(client, (OpenAIClient, GrokClient, MistralClient)):
             extra_params = (
                 ({"random_seed": seed} if isinstance(client, MistralClient) else {"seed": seed})
@@ -167,7 +168,16 @@ async def _fetch_segmentation(
             chat_resp, token = await client.complete_chat(chat_messages, extra_params=extra_params)
         else:
             chat_resp, token = await client.complete_chat(chat_messages)
-        return chat_resp["content"] or "", token, {"model": model_name, "messages": chat_messages}
+        content = chat_resp["content"]
+        if content is None:
+            raise ValueError(f"Empty response from model {model_name!r}")
+        payload: dict[str, object] = {
+            "model": model_name,
+            "messages": chat_messages,
+            "temperature": temperature,
+            **(extra_params or {}),
+        }
+        return content, token, payload
 
 
 class ConversationSegResult(TypedDict):
@@ -201,7 +211,12 @@ async def apply_conversation_segmentation(
         _ids.add(_msg["id"])
         _users[x["u"]] = _msg.pop("username")
 
-    _thinking: bool | None = (not disable_thinking) if source == "gemini" else None
+    resolved_model = (model_name or "").replace(" (thinking)", "")
+    _thinking: bool | None = (
+        (not disable_thinking or " (thinking)" in (model_name or "") or gemini.is_thinking_only_model(resolved_model))
+        if source == "gemini"
+        else None
+    )
     start = time.time()
     agent_id = mistral.MISTRAL_AGENTS[agent_name] if (source == "mistral" and agent_name) else None
     resp, token, payload = await _fetch_segmentation(

@@ -7,7 +7,6 @@ import msgspec
 from rich.progress import track
 
 from polarsen.common.models import mistral
-from polarsen.common.utils import get_source_from_model
 from polarsen.db import MistralGroupEmbeddings, Requests
 from polarsen.logs import logs
 
@@ -78,30 +77,26 @@ async def gen_groups_embeddings(
     timeout: float = 60,
 ):
     """Bulk generate embeddings for message groups and save them to the database."""
-    source = get_source_from_model(model_name=model_name)
+    if model_name != DEFAULT_EMBEDDING_MODEL:
+        raise ValueError(f"Model {model_name!r} is not supported for embeddings generation")
 
     # Group by user so token usage is tracked per user (sort first since groupby only merges adjacent keys)
     sorted_groups = sorted(groups, key=lambda g: g["user_id"])
     for user_id, user_groups in itertools.groupby(sorted_groups, key=lambda g: g["user_id"]):
         user_groups_list = list(user_groups)
         all_inputs = [_get_embed_input_from_group(group) for group in user_groups_list]
-        if source == "mistral":
-            embeddings, tokens = await mistral.fetch_embeddings(
-                inputs=all_inputs, model_name=model_name, api_key=api_key, timeout=timeout
-            )
-            if len(user_groups_list) != len(embeddings):
-                raise ValueError(
-                    f"Number of embeddings {len(embeddings)} does not match number of groups {len(user_groups_list)}"
-                )
-            embedding_records = [
-                MistralGroupEmbeddings(group_id=group["id"], embedding=embedding)
-                for group, embedding in zip(user_groups_list, embeddings)
-            ]
-            await MistralGroupEmbeddings.bulk_save(conn, embeddings=embedding_records)
-        else:
+        embeddings, tokens = await mistral.fetch_embeddings(
+            inputs=all_inputs, model_name=model_name, api_key=api_key, timeout=timeout
+        )
+        if len(user_groups_list) != len(embeddings):
             raise ValueError(
-                f"Source {source!r} (model: {model_name!r}) is not yet supported for embeddings generation"
+                f"Number of embeddings {len(embeddings)} does not match number of groups {len(user_groups_list)}"
             )
+        embedding_records = [
+            MistralGroupEmbeddings(group_id=group["id"], embedding=embedding)
+            for group, embedding in zip(user_groups_list, embeddings)
+        ]
+        await MistralGroupEmbeddings.bulk_save(conn, embeddings=embedding_records)
         await Requests.load("embedding", tokens, user_id=user_id).save(conn)
 
 
@@ -114,18 +109,16 @@ async def gen_group_embeddings(
     timeout: float = 60,
 ):
     """Generate embeddings for a given group and save them to the database."""
+    if model_name != DEFAULT_EMBEDDING_MODEL:
+        raise ValueError(f"Model {model_name!r} is not supported for embeddings generation")
     inputs = [_get_embed_input_from_group(group)]
-    source = get_source_from_model(model_name=model_name)
-    if source == "mistral":
-        embeddings, tokens = await mistral.fetch_embeddings(
-            inputs=inputs, model_name=model_name, api_key=api_key, timeout=timeout
-        )
-        await MistralGroupEmbeddings(
-            group_id=group["id"],
-            embedding=embeddings[0],
-        ).save(conn)
-    else:
-        raise ValueError(f"Source {source} is not supported for embeddings generation")
+    embeddings, tokens = await mistral.fetch_embeddings(
+        inputs=inputs, model_name=model_name, api_key=api_key, timeout=timeout
+    )
+    await MistralGroupEmbeddings(
+        group_id=group["id"],
+        embedding=embeddings[0],
+    ).save(conn)
 
     await Requests.load("embedding", tokens, user_id=user_id).save(conn)
 

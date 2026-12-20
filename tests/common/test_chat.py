@@ -13,8 +13,10 @@ import pytest
 from polarsen.ai.conversations.v2 import ConversationSegResult
 from polarsen.bot import data as bot_data
 from polarsen.common.chat import ChatSession, fmt_context_message
+from polarsen.common.models import mistral
 from polarsen.common.models.utils import JsonResponseError, parse_json_response
 from polarsen.common.search import CloseEmbedding
+from polarsen.common.utils import create_llm_client, get_source_from_model
 
 
 def _ctx(message: str) -> list[dict]:
@@ -204,3 +206,71 @@ def test_bot_fetch_user_handles_null_json(monkeypatch: pytest.MonkeyPatch, body:
     monkeypatch.setattr(niquests.AsyncSession, "get", fake_get)
     user = asyncio.run(bot_data.User.fetch_user(123))
     assert (user["id"] if user else None) == expected_id
+
+
+@pytest.mark.parametrize(
+    "model_name,api_key,scaleway_env,padwan_env,ctx",
+    [
+        pytest.param("gpt-4.1", "", None, None, pytest.raises(ValueError, match="empty"), id="empty-caller-key"),
+        pytest.param(
+            "Qwen/Qwen3-32B",
+            None,
+            None,
+            "padwan-secret",
+            pytest.raises(ValueError, match="SCALEWAY_API_KEY"),
+            id="scaleway-missing-no-padwan-fallback",
+        ),
+        pytest.param("Qwen/Qwen3-32B", None, "scw-key", "padwan-secret", nullcontext(), id="scaleway-explicit-env"),
+    ],
+)
+def test_create_llm_client_credential_guards(
+    monkeypatch: pytest.MonkeyPatch,
+    model_name: str,
+    api_key: str | None,
+    scaleway_env: str | None,
+    padwan_env: str | None,
+    ctx,
+):
+    monkeypatch.setattr("polarsen.env.SCALEWAY_API_KEY", scaleway_env)
+    if padwan_env:
+        monkeypatch.setenv("PADWAN_API_KEY", padwan_env)
+    else:
+        monkeypatch.delenv("PADWAN_API_KEY", raising=False)
+    with ctx:
+        client = create_llm_client(model_name, api_key=api_key)
+        assert client.api_key == scaleway_env
+
+
+def test_conflicting_model_and_agent_raises():
+    with pytest.raises(ValueError, match="Conflicting sources"):
+        get_source_from_model(model_name="gemini-2.5-flash", agent_name="discussion")
+
+
+def test_chat_session_rejects_null_completion(monkeypatch: pytest.MonkeyPatch):
+    async def fake_complete_chat(_self, _messages, **_kwargs):
+        return {"content": None, "finish_reason": "content_filter"}, {"total": 5, "input": 5, "output": 0}
+
+    monkeypatch.setattr(OpenAIClient, "complete_chat", fake_complete_chat)
+    session = ChatSession.get_session("gpt-4.1", rag_api_key="rag", api_key="key")
+    with pytest.raises(ValueError, match="Empty response"):
+        asyncio.run(session.ask([{"role": "user", "content": "hi"}]))
+    assert session.messages == []
+
+
+def test_mistral_fetch_embeddings_sorts_by_index(monkeypatch: pytest.MonkeyPatch):
+    resp = niquests.Response()
+    resp.status_code = 200
+    resp._content = json.dumps(
+        {
+            "data": [{"index": 1, "embedding": [2.0]}, {"index": 0, "embedding": [1.0]}],
+            "usage": {"total_tokens": 4, "prompt_tokens": 4},
+        }
+    ).encode()
+
+    async def fake_post(_self, *_args, **_kwargs):
+        return resp
+
+    monkeypatch.setattr(niquests.AsyncSession, "post", fake_post)
+    vecs, token = asyncio.run(mistral.fetch_embeddings(["a", "b"], api_key="m-key"))
+    assert vecs == [[1.0], [2.0]]
+    assert token == {"total": 4, "input": 4, "output": 0}

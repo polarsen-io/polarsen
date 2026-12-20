@@ -9,6 +9,7 @@ import msgspec
 import niquests
 
 
+from polarsen import env
 from polarsen.ai.conversations import v2
 from polarsen.ai.embeddings import DEFAULT_EMBEDDING_MODEL, EmbeddingGroup, gen_groups_embeddings
 from polarsen.common.utils import get_source_from_model, AISource
@@ -68,12 +69,20 @@ class PendingChat(TypedDict):
 
 
 def _redact_secret(message: str, secret: str | None) -> str:
-    """Scrub a decrypted API key from exception text before logging or storing it."""
+    """Scrub a decrypted API key (raw and escaped forms) from exception text before logging or storing it."""
     if not secret:
         return message
-    for candidate in (secret, secret.strip(), repr(secret), repr(secret.encode("utf-8", errors="ignore"))):
-        if candidate:
-            message = message.replace(candidate, "[REDACTED]")
+    stripped = secret.strip()
+    candidates = {
+        secret,
+        stripped,
+        repr(secret),
+        repr(secret.encode("utf-8", errors="ignore")),
+        secret.encode("unicode_escape").decode("ascii"),
+        stripped.encode("unicode_escape").decode("ascii"),
+    }
+    for candidate in sorted((c for c in candidates if c), key=len, reverse=True):
+        message = message.replace(candidate, "[REDACTED]")
     return message
 
 
@@ -129,8 +138,7 @@ async def process_chat_groups_worker(
     This is useful when no global API key is set.
     """
     worker_log = WorkerLoggerAdapter(logs, {"worker_id": worker_id, "worker_type": "ChatGroupWorker"})
-    _model_name = params.get("model_name")
-    _source = get_source_from_model(_model_name)
+    _source = get_source_from_model(model_name=params.get("model_name"), agent_name=params.get("agent_name"))
     async with pool.acquire() as proxy:
         # asyncpg 0.32 types acquire() as a PoolConnectionProxy
         conn = cast(asyncpg.Connection, proxy)
@@ -248,14 +256,15 @@ async def process_embeddings_worker(
                 try:
                     await gen_groups_embeddings(conn, groups=_groups, model_name=embedding_model, timeout=timeout)
                 except Exception as e:
-                    worker_log.error(f"Error processing {len(_groups)} groups: {e}")
+                    safe_err = _redact_secret(str(e) or type(e).__name__, env.MISTRAL_API_KEY)
+                    worker_log.error(f"Error processing {len(_groups)} groups: {safe_err}")
                     # Keep already-embedded groups marked done when a later user's batch fails
                     done_ids = await MistralGroupEmbeddings.get_embedded_group_ids(conn, _group_ids)
                     if done_ids:
                         await MessageGroup.set_processing_done(conn, list(done_ids))
                     failed_ids = [gid for gid in _group_ids if gid not in done_ids]
                     if failed_ids:
-                        await MessageGroup.set_processing_error(conn, failed_ids, message=str(e))
+                        await MessageGroup.set_processing_error(conn, failed_ids, message=safe_err)
                     _processing_ids = None  # Clear to prevent reset in outer except block
                     if not run_forever:
                         raise e
@@ -270,5 +279,13 @@ async def process_embeddings_worker(
         except BaseException:
             if _processing_ids:
                 worker_log.debug(f"Caught an exception, resetting {len(_processing_ids)}")
-                await asyncio.shield(MessageGroup.reset_processing(conn, list(_processing_ids)))
+                # Preserve done status for any groups whose embeddings were already written before cancellation.
+                done_ids = await asyncio.shield(
+                    MistralGroupEmbeddings.get_embedded_group_ids(conn, list(_processing_ids))
+                )
+                if done_ids:
+                    await asyncio.shield(MessageGroup.set_processing_done(conn, list(done_ids)))
+                remaining_ids = [gid for gid in _processing_ids if gid not in done_ids]
+                if remaining_ids:
+                    await asyncio.shield(MessageGroup.reset_processing(conn, remaining_ids))
             raise

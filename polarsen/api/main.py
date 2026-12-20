@@ -4,6 +4,7 @@ from contextlib import asynccontextmanager
 
 import asyncpg
 from fastapi import APIRouter, Depends, FastAPI, Query, Request
+from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 import msgspec
@@ -346,7 +347,10 @@ app.include_router(internal)
 async def validation_exception_handler(_: Request, exc: RequestValidationError):
     # Strip raw input from 422 details so secrets (e.g. api_keys) are never echoed back or logged.
     sanitized = [{k: v for k, v in err.items() if k != "input"} for err in exc.errors()]
-    return JSONResponse(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, content={"detail": sanitized})
+    return JSONResponse(
+        status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+        content={"detail": jsonable_encoder(sanitized)},
+    )
 
 
 @app.exception_handler(APIException)

@@ -8,6 +8,16 @@ from polarsen import env
 __all__ = ("UsageToken", "fetch_agent_completion", "fetch_embeddings")
 
 
+def _resolve_mistral_key(api_key: str | None) -> str:
+    if api_key is not None:
+        if not api_key.strip():
+            raise ValueError("API key must not be empty")
+        return api_key
+    if not env.MISTRAL_API_KEY or not env.MISTRAL_API_KEY.strip():
+        raise ValueError("MISTRAL_API_KEY is not set")
+    return env.MISTRAL_API_KEY
+
+
 async def fetch_embeddings(
     inputs: str | list[str],
     model_name: str = "mistral-embed",
@@ -16,7 +26,8 @@ async def fetch_embeddings(
     timeout: float = 60,
 ) -> tuple[list[list[float]], UsageToken]:
     """Fetch embeddings from Mistral via padwan-ai and return index-ordered vectors plus usage."""
-    async with MistralClient(model=model_name, api_key=api_key or env.MISTRAL_API_KEY, timeout=timeout) as client:
+    resolved_key = _resolve_mistral_key(api_key)
+    async with MistralClient(model=model_name, api_key=resolved_key, timeout=timeout) as client:
         client.session.max_redirects = 0
         data = await client.fetch_embeddings(inputs, model=model_name)
     usage = data["usage"]
@@ -44,7 +55,8 @@ async def fetch_agent_completion(
     if random_seed is not None:
         payload["random_seed"] = random_seed
 
-    async with MistralClient(api_key=api_key or env.MISTRAL_API_KEY, timeout=timeout) as client:
+    resolved_key = _resolve_mistral_key(api_key)
+    async with MistralClient(api_key=resolved_key, timeout=timeout) as client:
         client.session.max_redirects = 0
         resp = await client.session.post("/agents/completions", json=payload)
         data = _check_resp(resp)
