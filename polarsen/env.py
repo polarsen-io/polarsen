@@ -5,6 +5,13 @@ from urllib.parse import quote
 _cur_dir = Path(__file__).parent
 
 
+def get_internal_api_token() -> str:
+    """Shared API/bot bearer token; read lazily so CLI and DB tooling import this module without it."""
+    if token := os.getenv("INTERNAL_API_TOKEN"):
+        return token
+    raise RuntimeError("INTERNAL_API_TOKEN environment variable must be set")
+
+
 def get_pg_password() -> str:
     """Return the Postgres password, or raise if it is not configured.
 

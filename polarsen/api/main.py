@@ -1,10 +1,9 @@
 import os
 from contextlib import asynccontextmanager
-from typing import Any
 import asyncpg
 from collections.abc import Mapping
 
-from fastapi import FastAPI, Depends, Query, Request
+from fastapi import APIRouter, FastAPI, Depends, Query, Request
 from fastapi.responses import JSONResponse
 from starlette import status
 
@@ -15,7 +14,7 @@ from polarsen.utils import compute_md5
 from polarsen import env
 from .data import User as UserDB, Question as QuestionDB
 from polarsen.db import ChatUpload as ChatUploadDB
-from .dependencies import connect_pg, get_conn, get_client, get_s3_client
+from .dependencies import connect_pg, get_conn, get_client, get_s3_client, require_internal_api_token
 from .models import NewUser, User, AIModel, AskQuestion, EmbeddingResult, Status, ChatUpload, ChatType
 from .utils import APIException, get_user, ErrorCode
 
@@ -29,6 +28,8 @@ Mapping.register(asyncpg.Record)  # type: ignore[method-assign]
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
+    # Fail at API startup rather than at import, so CLI and DB tooling can import polarsen.env.
+    env.get_internal_api_token()
     async with connect_pg(os.environ["_PG_URL"]):
         yield
 
@@ -49,14 +50,17 @@ def health_check():
     return {"status": "ok"}
 
 
+# Every route on this router needs the shared token
+internal = APIRouter(dependencies=[Depends(require_internal_api_token)])
+
 USER_TAG = "user"
 
 
-@app.post("/users", tags=[USER_TAG])
+@internal.post("/users", tags=[USER_TAG])
 async def _create_user(user: NewUser, conn=Depends(get_conn)) -> User:
     """Create a new user."""
     async with conn.transaction():
-        user_id = await UserDB.upsert(
+        await UserDB.upsert(
             conn,
             telegram_id=user.telegram_id,
             first_name=user.first_name,
@@ -64,13 +68,13 @@ async def _create_user(user: NewUser, conn=Depends(get_conn)) -> User:
             meta=user.meta,
             api_keys=user.api_keys,
         )
-        data = await get_user(conn, user_id=user_id)
+        data = await get_user(conn, telegram_id=user.telegram_id)
         if data is None:
             raise ValueError(f"Failed to create user with telegram_id {user.telegram_id}")
     return data
 
 
-@app.post("/users/bulk", tags=[USER_TAG])
+@internal.post("/users/bulk", tags=[USER_TAG])
 async def _create_users(users: list[NewUser], conn=Depends(get_conn)) -> Status:
     """Create a new user."""
     async with conn.transaction():
@@ -87,23 +91,19 @@ async def _create_users(users: list[NewUser], conn=Depends(get_conn)) -> Status:
     return Status(status="ok", message=f"Created {len(users)} users successfully.")
 
 
-@app.get("/users", tags=[USER_TAG])
+@internal.get("/users", tags=[USER_TAG])
 async def _get_user(
-    telegram_id: str | None = Query(None, description="Telegram user ID in the format 'user{telegram_id}'"),
+    telegram_id: str = Query(description="Telegram user ID in the format 'user{telegram_id}'"),
     conn=Depends(get_conn),
 ) -> User | None:
-    """Create a new user."""
-    if telegram_id is None:
-        raise
-
-    data = await get_user(conn, telegram_id=telegram_id)
-    return data
+    """Get a user by Telegram ID, or null when unknown."""
+    return await get_user(conn, telegram_id=telegram_id)
 
 
 CHAT_TAG = "chat"
 
 
-@app.get("/chats/{chat_id}/ask", tags=[CHAT_TAG])
+@internal.get("/chats/{chat_id}/ask", tags=[CHAT_TAG])
 async def _ask_question(
     chat_id: int,
     api_key: str,
@@ -140,7 +140,7 @@ async def _ask_question(
     return AskQuestion(response=resp, results=results, question_id=question_id)
 
 
-@app.post("/chats/upload", tags=[CHAT_TAG])
+@internal.post("/chats/upload", tags=[CHAT_TAG])
 async def _upload_chat(
     request: Request,
     user_id: int,
@@ -233,7 +233,7 @@ async def _upload_chat(
     )
 
 
-@app.patch("/questions/{question_id}", tags=[CHAT_TAG])
+@internal.patch("/questions/{question_id}", tags=[CHAT_TAG])
 async def _update_question(question_id: int, feedback: str, conn=Depends(get_conn)) -> Status:
     """Update a question with feedback."""
     await QuestionDB.update_feedback(conn, question_id, feedback)
@@ -264,15 +264,18 @@ MODELS: list[AIModel] = [
 ]
 
 
-@app.get("/models", tags=[CHAT_TAG])
+@internal.get("/models", tags=[CHAT_TAG])
 async def _get_models() -> list[AIModel]:
     """Get a list of available AI models."""
     return MODELS
 
 
+app.include_router(internal)
+
+
 @app.exception_handler(APIException)
 async def api_exception_handler(_: Request, exc: APIException):
-    content: dict[str, Any] = {
+    content: dict[str, object] = {
         "error_code": exc.error_code,
         "reason": exc.reason,
     }

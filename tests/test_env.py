@@ -14,6 +14,7 @@ CREDENTIALS = [
     pytest.param("PG_PASSWORD", "get_pg_password", id="pg-password"),
     pytest.param("S3_ACCESS_KEY_ID", "get_s3_access_key_id", id="s3-access-key-id"),
     pytest.param("S3_SECRET_ACCESS_KEY", "get_s3_secret_access_key", id="s3-secret-access-key"),
+    pytest.param("INTERNAL_API_TOKEN", "get_internal_api_token", id="internal-api-token"),
 ]
 
 
@@ -28,6 +29,13 @@ def _run_without_env(variable: str, code: str) -> subprocess.CompletedProcess[st
         text=True,
         check=False,
     )
+
+
+def test_cli_and_listener_import_without_internal_api_token():
+    result = _run_without_env(
+        "INTERNAL_API_TOKEN", "import polarsen.env; import polarsen.cli.db; import polarsen.cli.listener"
+    )
+    assert result.returncode == 0, result.stderr
 
 
 @pytest.mark.parametrize(("variable", "getter"), CREDENTIALS)

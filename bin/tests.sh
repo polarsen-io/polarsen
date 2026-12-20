@@ -28,10 +28,12 @@ if [[ ! -f "infra/.env" ]]; then
   _pg_password="$(_random_hex 16)"
   _s3_access_key="$(_random_hex 12)"
   _s3_secret_key="$(_random_hex 24)"
+  _internal_token="$(_random_hex 24)"
   sed \
     -e "s|^PG_PASSWORD=.*|PG_PASSWORD=${_pg_password}|" \
     -e "s|^S3_ACCESS_KEY_ID=.*|S3_ACCESS_KEY_ID=${_s3_access_key}|" \
     -e "s|^S3_SECRET_ACCESS_KEY=.*|S3_SECRET_ACCESS_KEY=${_s3_secret_key}|" \
+    -e "s|^INTERNAL_API_TOKEN=.*|INTERNAL_API_TOKEN=${_internal_token}|" \
     infra/template.env > "infra/.env"
 fi
 

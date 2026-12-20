@@ -11,7 +11,7 @@ volumes:
 services:
   db:
 #    image: pgvector/pgvector:pg16
-    image: rg.fr-par.scw.cloud/polarsen/postgres:18-trixie
+    image: rg.fr-par.scw.cloud/polarsen/postgres-dev:18@sha256:9b43b082f98a04bdb3c1d7fdf6fd3a23f5dce60591d2e2c710fb50950f928d3c
     restart: unless-stopped
     ports:
       - "127.0.0.1:5432:5432"
@@ -23,13 +23,18 @@ services:
     environment:
       - POSTGRES_PASSWORD=${PG_PASSWORD:?PG_PASSWORD must be set in infra/.env}
       - POSTGRES_USER=${PG_USER:-postgres}
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U ${PG_USER:-postgres}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
     volumes:
       - ./static/postgres.conf:/etc/postgresql/postgresql.conf:ro
       - ./static/pg_hba.conf:/etc/postgresql/pg_hba.conf:ro
       - db-data:/var/lib/postgresql
 
   s3:
-    image: quay.io/minio/minio
+    image: chainguard/minio@sha256:3b6e40c30ecd5cea627e382ff0b82ca841f58c52294578787043ee80c8ef7c82  # official quay/Docker Hub images now require auth
     restart: unless-stopped
     ports:
       - "127.0.0.1:9001:9001"
@@ -70,11 +75,15 @@ services:
       - S3_SECRET_ACCESS_KEY=${S3_SECRET_ACCESS_KEY:?S3_SECRET_ACCESS_KEY must be set in infra/.env}
       - S3_ENDPOINT=${S3_ENDPOINT:-http://s3:9000}
       - CHAT_UPLOADS_S3_BUCKET=${CHAT_UPLOADS_S3_BUCKET:-chat-uploads}
+      - INTERNAL_API_TOKEN=${INTERNAL_API_TOKEN:-dev-internal-api-token}
     command: [ "start", "-vv" ]
     ports:
       - "127.0.0.1:5050:5050"
     depends_on:
-      - db
+      db:
+        condition: service_healthy
+      pg-init:
+        condition: service_completed_successfully
 #    profiles:
 #      - api
 
@@ -102,6 +111,7 @@ services:
     environment:
       - PYTHONUNBUFFERED=1
       - API_URL=${API_URL:-http://api:5050}
+      - INTERNAL_API_TOKEN=${INTERNAL_API_TOKEN:-dev-internal-api-token}
     command: [ "start", "-vv" ]
     depends_on:
       - api
@@ -134,8 +144,12 @@ services:
       - CHAT_UPLOADS_S3_BUCKET=${CHAT_UPLOADS_S3_BUCKET:-chat-uploads}
       - SLEEP_NO_DATA=${SLEEP_NO_DATA:-60}
     depends_on:
-      - db
-      - s3
+      db:
+        condition: service_healthy
+      s3:
+        condition: service_started
+      pg-init:
+        condition: service_completed_successfully
     profiles:
       - listener
 
@@ -161,7 +175,10 @@ services:
       - PG_PASSWORD=${PG_PASSWORD:?PG_PASSWORD must be set in infra/.env}
       - SLEEP_NO_DATA=${SLEEP_NO_DATA:-60}
     depends_on:
-      - db
+      db:
+        condition: service_healthy
+      pg-init:
+        condition: service_completed_successfully
     profiles:
       - listener
 
@@ -203,7 +220,8 @@ services:
       - PG_USER=${PG_USER:-postgres}
       - PG_PASSWORD=${PG_PASSWORD:?PG_PASSWORD must be set in infra/.env}
     depends_on:
-      - db
+      db:
+        condition: service_healthy
 
   s3-init:
     image: minio/mc
@@ -232,7 +250,8 @@ services:
       - PG_PASSWORD=${PG_PASSWORD:?PG_PASSWORD must be set in infra/.env}
       - PG_DATABASE=polarsen_test
     depends_on:
-      - db
+      db:
+        condition: service_healthy
     profiles:
       - test
 
