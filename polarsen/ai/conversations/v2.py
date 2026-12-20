@@ -361,26 +361,30 @@ async def run_group_messages(
                 "missing_ids": list(missing_ids) if missing_ids else None,
             },
         }
-        await Requests.update(conn, request_meta)
+        # Persist the whole day atomically so a mid-day failure cannot mark the day complete on retry.
+        async with conn.transaction():
+            await Requests.update(conn, request_meta)
 
-        group_meta = {"day": _day.isoformat()}
-        for discussion in track(discussions, disable=not show_progress, show_speed=True, description="Discussions..."):
-            _group = MessageGroup(
-                chat_id=chat_id,
-                group_method_id=_method_id,
-                summary=discussion["summary"],
-                title=discussion["title"],
-                internal_code=get_unique_identifier(discussion["ids"], _day.isoformat() + str(run_id)),
-                meta=group_meta,
-                run_id=run_id,
-            )
-            _group_id = await _group.upsert(conn)
-            _group_messages = (
-                MessageGroupChat(chat_id=chat_id, group_id=_group_id, msg_id=msg_id) for msg_id in discussion["ids"]
-            )
-            await MessageGroupChat.bulk_save(conn, _group_messages)
-            if len(discussion["ids"]) < NB_MIN_MESSAGES:
-                logs.warning(f"Discussion {discussion['title']} has less than {NB_MIN_MESSAGES} messages")
+            group_meta = {"day": _day.isoformat()}
+            for discussion in track(
+                discussions, disable=not show_progress, show_speed=True, description="Discussions..."
+            ):
+                _group = MessageGroup(
+                    chat_id=chat_id,
+                    group_method_id=_method_id,
+                    summary=discussion["summary"],
+                    title=discussion["title"],
+                    internal_code=get_unique_identifier(discussion["ids"], _day.isoformat() + str(run_id)),
+                    meta=group_meta,
+                    run_id=run_id,
+                )
+                _group_id = await _group.upsert(conn)
+                _group_messages = (
+                    MessageGroupChat(chat_id=chat_id, group_id=_group_id, msg_id=msg_id) for msg_id in discussion["ids"]
+                )
+                await MessageGroupChat.bulk_save(conn, _group_messages)
+                if len(discussion["ids"]) < NB_MIN_MESSAGES:
+                    logs.warning(f"Discussion {discussion['title']} has less than {NB_MIN_MESSAGES} messages")
 
         nb_discussions += len(discussions)
         nb_input_tokens += token["input"]
