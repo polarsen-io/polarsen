@@ -10,7 +10,7 @@ os.environ["PG_DATABASE"] = "polarsen_test"
 os.environ["PG_HOST"] = os.getenv("PG_HOST", "localhost")
 os.environ["PG_USER"] = os.getenv("PG_USER", "postgres")
 os.environ["PG_PASSWORD"] = os.getenv("PG_PASSWORD", "password")
-os.environ["_PG_URL"] = "postgresql://{PG_USER}:${PG_PASSWORD}@{PG_HOST}:5432/{PG_DATABASE}".format(**os.environ)
+os.environ["_PG_URL"] = "postgresql://{PG_USER}:{PG_PASSWORD}@{PG_HOST}:5432/{PG_DATABASE}".format(**os.environ)
 
 os.environ["S3_ENDPOINT"] = os.getenv("S3_ENDPOINT", "http://localhost:9000")
 os.environ["S3_ACCESS_KEY_ID"] = os.getenv("S3_ACCESS_KEY_ID", "minioadmin")
