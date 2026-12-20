@@ -12,6 +12,13 @@ def get_internal_api_token() -> str:
     raise RuntimeError("INTERNAL_API_TOKEN environment variable must be set")
 
 
+def get_kms_key() -> str:
+    """Return the Fernet KMS key string (comma-separated for rotation), or raise if unset."""
+    if key := os.getenv("POLARSEN_KMS_KEY", "").strip():
+        return key
+    raise RuntimeError("POLARSEN_KMS_KEY environment variable must be set")
+
+
 def get_pg_password() -> str:
     """Return the Postgres password, or raise if it is not configured.
 

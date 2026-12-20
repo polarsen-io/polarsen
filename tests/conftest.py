@@ -1,10 +1,11 @@
+import asyncio
 import os
 
+import asyncpg
+from cryptography.fernet import Fernet
+from minio import Minio
 import psycopg
 import pytest
-from minio import Minio
-import asyncio
-import asyncpg
 
 os.environ["PG_DATABASE"] = "polarsen_test"
 os.environ["PG_HOST"] = os.getenv("PG_HOST", "localhost")
@@ -17,6 +18,7 @@ os.environ["S3_ACCESS_KEY_ID"] = os.getenv("S3_ACCESS_KEY_ID", "minioadmin")
 os.environ["S3_SECRET_ACCESS_KEY"] = os.getenv("S3_SECRET_ACCESS_KEY", "minioadmin")
 
 os.environ.setdefault("INTERNAL_API_TOKEN", "pytest-internal-api-token")
+os.environ.setdefault("POLARSEN_KMS_KEY", Fernet.generate_key().decode("ascii"))
 
 
 @pytest.fixture(scope="session")

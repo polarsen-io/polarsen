@@ -1,3 +1,4 @@
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import TypedDict, NotRequired
 
@@ -6,6 +7,7 @@ import bcrypt
 from tracktolib.pg import insert_returning, insert_many
 
 from polarsen.db.chat import check_access_to_chat as check_access_to_chat
+from polarsen.db.crypto import encrypt_api_keys
 from polarsen.logs import logs
 
 
@@ -21,13 +23,13 @@ class UserMeta(TypedDict):
 @dataclass
 class User:
     @staticmethod
-    async def upsert(
+    async def upsert[K: str](
         conn: asyncpg.Connection,
         first_name: str | None = None,
         last_name: str | None = None,
         telegram_id: str | None = None,
         meta: UserMeta | None = None,
-        api_keys: dict | None = None,
+        api_keys: Mapping[K, str] | None = None,
     ) -> int:
         """
         Create a new user and return the user ID.
@@ -45,7 +47,7 @@ class User:
             "telegram_id": telegram_id,
             "internal_code": internal_code,
             "meta": meta,
-            "api_keys": api_keys,
+            "api_keys": encrypt_api_keys(api_keys),
         }
         user_id = await insert_returning(
             conn,

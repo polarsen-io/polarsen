@@ -1,6 +1,6 @@
 import asyncio
 from pathlib import Path
-from typing import cast
+from typing import TypedDict, cast
 import os
 
 import asyncpg
@@ -12,6 +12,7 @@ from polarsen.ai.conversations import v2
 from polarsen.ai.embeddings import gen_groups_embeddings, DEFAULT_EMBEDDING_MODEL, EmbeddingGroup, EmbeddingGroupAdapter
 from polarsen.common.utils import get_source_from_model, AISource
 from polarsen.db import DbChat, MessageGroup, MistralGroupEmbeddings
+from polarsen.db.crypto import decrypt_secret
 from polarsen.logs import logs, WorkerLoggerAdapter
 from .ingest import process_uploads
 
@@ -58,20 +59,27 @@ async def process_chat_worker(
                 worker_log.debug("Received KeyboardInterrupt, exiting...")
 
 
+class PendingChat(TypedDict):
+    id: int
+    created_by: int | None
+    api_key: str | None
+    user_id: int
+
+
 async def _get_chats_not_grouped(
     conn: asyncpg.Connection, source: AISource, limit: int = 1, only_with_keys: bool = True
-) -> list[asyncpg.Record]:
+) -> list[PendingChat]:
     """
     Get chats that are not yet grouped - with status not in ('processing', 'done') - and lock them for processing.
     If only_with_keys is True, only return chats where the user has an API key for the given source.
     """
     records = await conn.fetch(
         """
-        SELECT mg.id, mg.created_by, u.api_keys ->> $2 AS api_key, u.id AS user_id
+        SELECT mg.id, mg.created_by, NULLIF(u.api_keys ->> $2, '') AS api_key, u.id AS user_id
         FROM general.chats mg
                  LEFT JOIN general.users u ON u.id = mg.created_by
         WHERE (mg.meta ->> 'status' IS NULL OR mg.meta ->> 'status' NOT IN ('processing', 'done'))
-          AND CASE WHEN $3 THEN u.api_keys ->> $2 IS NOT NULL ELSE TRUE END
+          AND CASE WHEN $3 THEN NULLIF(u.api_keys ->> $2, '') IS NOT NULL ELSE TRUE END
         ORDER BY mg.id
             FOR UPDATE OF mg SKIP LOCKED
         LIMIT $1
@@ -80,7 +88,15 @@ async def _get_chats_not_grouped(
         source,
         only_with_keys,
     )
-    return records
+    return [
+        {
+            "id": r["id"],
+            "created_by": r["created_by"],
+            "api_key": decrypt_secret(r["api_key"]) if r["api_key"] else None,
+            "user_id": r["user_id"],
+        }
+        for r in records
+    ]
 
 
 async def process_chat_groups_worker(

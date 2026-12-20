@@ -15,14 +15,15 @@ CREDENTIALS = (
     ("S3_ACCESS_KEY_ID", "get_s3_access_key_id"),
     ("S3_SECRET_ACCESS_KEY", "get_s3_secret_access_key"),
     ("INTERNAL_API_TOKEN", "get_internal_api_token"),
+    ("POLARSEN_KMS_KEY", "get_kms_key"),
 )
 
 
 def test_lazy_imports_without_credentials():
-    """Importing env, CLI, and listener modules must not require runtime secrets (#14, #22)."""
+    """Importing env, crypto, CLI, and listener modules must not require runtime secrets (#14, #22)."""
     clean_env = {k: v for k, v in os.environ.items() if k not in {var for var, _ in CREDENTIALS}}
     result = subprocess.run(
-        [sys.executable, "-c", "import polarsen.env, polarsen.cli.db, polarsen.cli.listener"],
+        [sys.executable, "-c", "import polarsen.env, polarsen.db.crypto, polarsen.cli.db, polarsen.cli.listener"],
         cwd=ROOT,
         env=clean_env,
         capture_output=True,

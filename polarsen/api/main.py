@@ -16,6 +16,7 @@ from polarsen.utils import compute_md5
 from polarsen import env
 from .data import User as UserDB, Question as QuestionDB, check_access_to_chat
 from polarsen.db import ChatUpload as ChatUploadDB, DbChat
+from polarsen.db.crypto import get_fernet
 from .dependencies import connect_pg, get_conn, get_client, get_s3_client, require_internal_api_token
 from .models import NewUser, User, AIModel, AskQuestion, EmbeddingResult, Status, ChatUpload, ChatType
 from .utils import APIException, get_user, ErrorCode
@@ -32,6 +33,7 @@ Mapping.register(asyncpg.Record)  # type: ignore[method-assign]
 async def lifespan(_: FastAPI):
     # Fail at API startup rather than at import, so CLI and DB tooling can import polarsen.env.
     env.get_internal_api_token()
+    get_fernet()
     async with connect_pg(os.environ["_PG_URL"]):
         yield
 

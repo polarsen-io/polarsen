@@ -1,13 +1,16 @@
 import os
 import time
-from piou import CommandGroup, Password, Option
+
+import asyncpg
+from piou import CommandGroup, Derived, Option, Password
 from tracktolib.pg import insert_many
 from tracktolib.utils import exec_cmd
 
+from polarsen.db.crypto import get_fernet, rotate_api_keys
 from polarsen.env import SQL_DIR, get_pg_password
 from polarsen.logs import logs
 from polarsen.pg import get_conn
-from polarsen.utils import PgHost, PgPort, PgUser, PgPassword, PgDatabase
+from polarsen.utils import PgDatabase, PgHost, PgPassword, PgPort, PgUser, get_pg_url
 from .utils import set_pg_env
 
 db_group = CommandGroup("db", help="Database commands")
@@ -60,3 +63,24 @@ async def _setup_db(
 
     duration = time.time() - start
     logs.info(f"Database setup completed, took {duration:.2f}s")
+
+
+async def rotate_user_api_keys(conn: asyncpg.Connection) -> int:
+    """Encrypt legacy plaintext keys and rotate Fernet tokens to the primary KMS key."""
+    get_fernet()
+    rows = await conn.fetch(
+        "SELECT id, api_keys FROM general.users WHERE api_keys IS NOT NULL AND api_keys <> '{}'::jsonb FOR UPDATE"
+    )
+    for row in rows:
+        rotated = rotate_api_keys(row["api_keys"])
+        await conn.execute("UPDATE general.users SET api_keys = $1 WHERE id = $2", rotated, row["id"])
+    return len(rows)
+
+
+@db_group.command("rotate-keys", help="Encrypt plaintext user API keys and rotate tokens to the primary KMS key")
+async def _rotate_keys(pg_url=Derived(get_pg_url)):
+    get_fernet()
+    async with get_conn(pg_url) as conn:
+        async with conn.transaction():
+            count = await rotate_user_api_keys(conn)
+    logs.info(f"Rotated API keys for {count} users")

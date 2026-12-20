@@ -9,6 +9,7 @@ from piou import Option, Derived, CommandGroup
 from polarsen.logs import logs
 from polarsen.ai.conversations import v2
 from polarsen.db.chat import CHAT_SOURCE_MAPPING, TelegramGroup
+from polarsen.db.crypto import get_fernet
 from polarsen.pg import get_conn, get_pool
 from polarsen.s3_utils import get_s3_client
 from polarsen.utils import get_pg_url
@@ -100,6 +101,7 @@ async def _listen_chat_groups(
     """
     Listen for new chats to be grouped into discussions and process them indefinitely.
     """
+    get_fernet()
     params: v2.ParamsV2 = {
         "model_name": model_name,
     }

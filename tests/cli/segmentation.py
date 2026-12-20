@@ -5,12 +5,13 @@ import psycopg
 import pytest
 from tracktolib.pg_sync import fetch_all, insert_many
 
+from polarsen.db.crypto import encrypt_api_keys
 from tests.conftest import PG_URL
 from tests.data.db import gen_chat, gen_user
 
 
 def _insert_chats(engine: psycopg.Connection, chat_meta: dict | None = None):
-    users = [gen_user(), gen_user(api_keys={"gemini": "1234"})]
+    users = [gen_user(api_keys={"gemini": ""}), gen_user(api_keys=encrypt_api_keys({"gemini": "1234"}))]
     chats = [gen_chat(created_by=u["id"], meta=chat_meta) for u in users]
     with engine.cursor() as cur:
         insert_many(cur, "general.users", users)
@@ -56,5 +57,10 @@ def test_segmentation_listener(
         loop.run_until_complete(_run())
 
     assert mock_fn.await_count == expected_calls
+    if only_with_keys and expected_calls == 1:
+        assert mock_fn.await_args is not None
+        assert mock_fn.await_args.kwargs["api_key"] == "1234"
+    elif not only_with_keys and expected_calls == 2:
+        assert [c.kwargs["api_key"] for c in mock_fn.await_args_list] == [None, "1234"]
     chats = fetch_all(engine, "SELECT meta FROM general.chats ORDER BY id")
     assert [c["meta"]["status"] if c["meta"] else None for c in chats] == expected_statuses

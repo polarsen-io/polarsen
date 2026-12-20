@@ -29,11 +29,13 @@ if [[ ! -f "infra/.env" ]]; then
   _s3_access_key="$(_random_hex 12)"
   _s3_secret_key="$(_random_hex 24)"
   _internal_token="$(_random_hex 24)"
+  _kms_key="$(head -c 32 /dev/urandom | base64 | tr '+/' '-_' | tr -d '\n')"
   sed \
     -e "s|^PG_PASSWORD=.*|PG_PASSWORD=${_pg_password}|" \
     -e "s|^S3_ACCESS_KEY_ID=.*|S3_ACCESS_KEY_ID=${_s3_access_key}|" \
     -e "s|^S3_SECRET_ACCESS_KEY=.*|S3_SECRET_ACCESS_KEY=${_s3_secret_key}|" \
     -e "s|^INTERNAL_API_TOKEN=.*|INTERNAL_API_TOKEN=${_internal_token}|" \
+    -e "s|^POLARSEN_KMS_KEY=.*|POLARSEN_KMS_KEY=${_kms_key}|" \
     infra/template.env > "infra/.env"
 fi
 
