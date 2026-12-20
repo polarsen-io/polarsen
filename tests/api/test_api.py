@@ -136,6 +136,7 @@ class TestUsers:
     def test_rejects_control_char_api_key(self, client):
         resp = client.post("/users", json={"telegram_id": "bad-key-user", "api_keys": {"openai": "sk-bad\nkey"}})
         assert resp.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+        assert "sk-bad" not in resp.text
 
     def test_rotate_user_api_keys(self, engine, loop, monkeypatch):
         old_key = Fernet.generate_key().decode("ascii")

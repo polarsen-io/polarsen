@@ -1,14 +1,12 @@
-from __future__ import annotations
-
 import datetime as dt
-from typing import TypedDict, Literal
+from typing import Literal, TypedDict
 
 from pydantic import BaseModel, field_validator
 
 from polarsen.common.utils import AISource
 from .data import UserMeta
 
-__all__ = ("NewUser", "Chat", "User", "EmbeddingResult", "AskQuestion", "AIModel", "Status", "ChatType", "ChatUpload")
+__all__ = ("AIModel", "AskQuestion", "Chat", "ChatType", "ChatUpload", "EmbeddingResult", "NewUser", "Status", "User")
 
 
 class NewUser(BaseModel):
@@ -17,7 +15,6 @@ class NewUser(BaseModel):
     last_name: str | None = None
     meta: UserMeta | None = None
     api_keys: dict[AISource, str] | None = None
-    # password: str
 
     @field_validator("api_keys")
     @classmethod
@@ -39,7 +36,16 @@ class Chat(TypedDict):
     cutoff_date: dt.date | None
 
 
-class User(BaseModel):
+class ChatUpload(TypedDict):
+    file_id: int
+    filename: str
+    file_path: str
+    created_at: dt.datetime
+    chat_type: str
+    processed_at: dt.datetime | None
+
+
+class User(TypedDict):
     id: int
     first_name: str | None
     last_name: str | None
@@ -56,29 +62,20 @@ class EmbeddingResult(TypedDict):
     distance: float
 
 
-class AskQuestion(BaseModel):
+class AskQuestion(TypedDict):
     response: str
     results: list[EmbeddingResult]
     question_id: int
 
 
-class AIModel(BaseModel):
+class AIModel(TypedDict):
     name: str
     source: AISource
 
 
-class Status(BaseModel):
+class Status(TypedDict):
     status: str
     message: str | None
-
-
-class ChatUpload(BaseModel):
-    file_id: int
-    filename: str
-    file_path: str
-    created_at: dt.datetime
-    chat_type: str
-    processed_at: dt.datetime | None
 
 
 ChatType = Literal["telegram"]

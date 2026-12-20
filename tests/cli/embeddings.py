@@ -100,13 +100,12 @@ def test_gen_groups_embeddings_mixed_users(monkeypatch):
     import asyncio
     from typing import cast
     import asyncpg
-    import niquests
     from polarsen.ai.embeddings import EmbeddingGroup, gen_groups_embeddings
 
     saved: list[tuple[int, list[float]]] = []
     request_users: list[int] = []
 
-    async def fake_fetch(_session, inputs):
+    async def fake_fetch(inputs, **_kwargs):
         return [[float(ord(text[0]))] * 4 for text in inputs], {"total": 1, "input": 1, "output": 0}
 
     async def fake_bulk_save(_conn, embeddings):
@@ -115,7 +114,6 @@ def test_gen_groups_embeddings_mixed_users(monkeypatch):
     async def fake_req_save(self, _conn):
         request_users.append(self.user_id)
 
-    monkeypatch.setattr("polarsen.ai.embeddings.setup_session_model", lambda **_kw: ("mistral", "mistral-embed", None))
     monkeypatch.setattr("polarsen.ai.embeddings.mistral.fetch_embeddings", fake_fetch)
     monkeypatch.setattr("polarsen.ai.embeddings.MistralGroupEmbeddings.bulk_save", staticmethod(fake_bulk_save))
     monkeypatch.setattr("polarsen.ai.embeddings.Requests.save", fake_req_save)
@@ -126,10 +124,6 @@ def test_gen_groups_embeddings_mixed_users(monkeypatch):
         {"id": 30, "title": "c", "summary": "s", "messages": ["m3"], "user_id": 1},
     ]
 
-    async def _run():
-        async with niquests.AsyncSession() as session:
-            await gen_groups_embeddings(cast(asyncpg.Connection, unittest.mock.MagicMock()), session, groups)
-
-    asyncio.run(_run())
+    asyncio.run(gen_groups_embeddings(cast(asyncpg.Connection, unittest.mock.MagicMock()), groups))
     assert saved == [(10, [float(ord("a"))] * 4), (30, [float(ord("c"))] * 4), (20, [float(ord("b"))] * 4)]
     assert request_users == [1, 2]

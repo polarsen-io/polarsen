@@ -1,11 +1,22 @@
-from typing import get_args, Literal, TypeGuard
+from collections.abc import AsyncGenerator
+import contextlib
+from typing import Literal, TypeGuard, get_args
 
-import niquests
+from padwan_ai import GeminiClient, GrokClient, LLMClientBase, MistralClient, OpenAIClient
+from padwan_ai.gemini.models import ThinkingConfig
 
 from polarsen import env
-from .models import mistral, gemini, openai, grok, self_hosted
+from polarsen.logs import logs
+from .models import gemini, grok, mistral, openai, self_hosted
 
-__all__ = ("setup_session_model", "AISource", "get_source_from_model", "is_valid_source", "ENV_VARS")
+__all__ = (
+    "AISource",
+    "ENV_VARS",
+    "create_llm_client",
+    "get_source_from_model",
+    "is_valid_source",
+    "open_llm_client",
+)
 
 AISource = Literal["mistral", "gemini", "openai", "grok", "self_hosted"]
 
@@ -18,71 +29,110 @@ ENV_VARS: dict[AISource, str | None] = {
 
 
 def is_valid_source(source: str | None) -> TypeGuard[AISource]:
-    if source is None or source not in get_args(AISource):
-        return False
-
-    return True
+    """Return whether source is a supported AI provider identifier."""
+    return source is not None and source in get_args(AISource)
 
 
 def get_source_from_model(model_name: str | None = None, agent_name: str | None = None) -> AISource:
-    """
-    Determine the AI source based on the model or agent name.
-    Raises ValueError if neither model_name nor agent_name is provided.
-    """
+    """Determine the AI source from a model or agent name, raising ValueError if unknown."""
     if not model_name and not agent_name:
         raise ValueError("Either model_name or agent_name must be provided")
 
-    _model_name = model_name or ""
+    _model_name = (model_name or "").replace(" (thinking)", "")
     _agent_name = agent_name or ""
 
     if mistral.is_mistral_model(_model_name) or mistral.is_mistral_agent(_agent_name):
         return "mistral"
-    elif gemini.is_gemini_model(_model_name):
+    if gemini.is_gemini_model(_model_name):
         return "gemini"
-    elif openai.is_openai_model(_model_name):
+    if openai.is_openai_model(_model_name):
         return "openai"
-    elif grok.is_grok_model(_model_name):
+    if grok.is_grok_model(_model_name):
         return "grok"
-    elif self_hosted.is_self_hosted_model(_model_name):
+    if self_hosted.is_self_hosted_model(_model_name):
         return "self_hosted"
 
     raise ValueError(f"Unknown model name {_model_name!r} or agent name {_agent_name!r}")
 
 
-def setup_session_model(
-    session: niquests.Session,
-    model_name: str | None = None,
-    agent_name: str | None = None,
+def create_llm_client(
+    model_name: str,
+    *,
     api_key: str | None = None,
-) -> tuple[AISource, str | None, str | None]:
-    """
-    Setup the session with appropriate headers based on the model or agent name.
-    """
-    if not model_name and not agent_name:
-        raise ValueError("Either model_name or agent_name must be provided")
-
-    _model_name = model_name or ""
-    _agent_name = agent_name or ""
-
-    if mistral.is_mistral_model(_model_name) or mistral.is_mistral_agent(_agent_name):
-        _source = "mistral"
-        mistral.set_headers(session, api_key=api_key)
-    elif gemini.is_gemini_model(_model_name):
-        gemini.set_headers(session, api_key=api_key)
-        _source = "gemini"
-    elif openai.is_openai_model(_model_name):
-        openai.set_headers(session, api_key=api_key)
-        _source = "openai"
-    elif grok.is_grok_model(_model_name):
-        grok.set_headers(session, api_key=api_key)
-        _source = "grok"
-    elif self_hosted.is_self_hosted_model(_model_name):
-        _source = "self_hosted"
-        self_hosted.set_headers(session)
+    temperature: float = 0.2,
+    timeout: float = 60,
+    disable_thinking: bool = True,
+) -> LLMClientBase:
+    """Build a padwan-ai client configured for model_name and its provider credentials."""
+    if " (thinking)" in model_name:
+        resolved_model = model_name.replace(" (thinking)", "")
+        disable_thinking = False
     else:
-        raise ValueError(f"Unknown model name {_model_name!r} or agent name {_agent_name!r}")
+        resolved_model = model_name
 
-    if not is_valid_source(_source):
-        raise ValueError(f"Invalid source {_source!r}")
+    source = get_source_from_model(resolved_model)
+    match source:
+        case "mistral":
+            return MistralClient(
+                model=resolved_model,
+                api_key=api_key or env.MISTRAL_API_KEY,
+                temperature=temperature,
+                timeout=timeout,
+            )
+        case "gemini":
+            if disable_thinking and gemini.is_thinking_only_model(resolved_model):
+                logs.warning(f"Model {resolved_model!r} is a thinking-only model, enabling thinking.")
+                disable_thinking = False
+            thinking_config: ThinkingConfig | None = {"thinkingBudget": 0} if disable_thinking else None
+            return GeminiClient(
+                model=resolved_model,
+                api_key=api_key or env.GEMINI_API_KEY,
+                temperature=temperature,
+                timeout=timeout,
+                thinking_config=thinking_config,
+            )
+        case "openai":
+            resolved_temp = 1.0 if resolved_model in ("gpt-5-mini", "gpt-5-nano") else temperature
+            return OpenAIClient(
+                model=resolved_model,
+                api_key=api_key or env.OPENAI_API_KEY,
+                temperature=resolved_temp,
+                timeout=timeout,
+            )
+        case "grok":
+            return GrokClient(
+                model=resolved_model,
+                api_key=api_key or env.GROK_API_KEY,
+                temperature=temperature,
+                timeout=timeout,
+            )
+        case "self_hosted":
+            return OpenAIClient(
+                model=resolved_model,
+                base_url=self_hosted.SELF_HOSTED_ENDPOINTS[resolved_model],
+                api_key=api_key or env.SCALEWAY_API_KEY,
+                temperature=temperature,
+                timeout=timeout,
+            )
 
-    return _source, model_name, agent_name
+
+@contextlib.asynccontextmanager
+async def open_llm_client(
+    model_name: str,
+    *,
+    api_key: str | None = None,
+    temperature: float = 0.2,
+    timeout: float = 60,
+    disable_thinking: bool = True,
+) -> AsyncGenerator[LLMClientBase]:
+    """Open a padwan-ai client with redirects disabled so auth headers are never forwarded cross-origin."""
+    client = create_llm_client(
+        model_name,
+        api_key=api_key,
+        temperature=temperature,
+        timeout=timeout,
+        disable_thinking=disable_thinking,
+    )
+    async with client:
+        client.session.max_redirects = 0
+        yield client

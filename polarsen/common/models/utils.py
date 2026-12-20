@@ -1,23 +1,28 @@
 import asyncio
 from collections.abc import Awaitable, Callable
-import json
-from dataclasses import dataclass
-from typing import Literal, Protocol, Type, overload
 import functools
-import niquests
-import pydantic
+import json
 import random
+from typing import Literal, Protocol, Type, overload
+
+import msgspec
+import niquests
+from padwan_ai.errors import QuotaExceededError, TooManyRequestsError
 
 from polarsen.logs import logs
 
-__all__ = ("parse_thinking", "parse_json_response", "JsonResponseError", "TooManyRequestsError", "retry_async")
+__all__ = (
+    "JsonResponseError",
+    "QuotaExceededError",
+    "TooManyRequestsError",
+    "parse_json_response",
+    "parse_thinking",
+    "retry_async",
+)
 
 
 def parse_thinking(resp: str, key: str = "think") -> tuple[str, str | None]:
-    """
-    Remove the thinking part from the response if it exists.
-    Usually, the thinking part is between "<think></think>".
-    """
+    """Strip a `<key>...</key>` thinking block from resp and return `(remaining, thinking)`."""
     if f"<{key}>" in resp and f"</{key}>" in resp:
         thinking = resp.split(f"<{key}>")[1].split(f"</{key}>")[0].strip()
         resp = resp.split(f"</{key}>")[1]
@@ -34,14 +39,12 @@ def parse_json_response(
 
 @overload
 def parse_json_response[T](
-    resp: str, *, thinking_key: str | None = None, model: pydantic.TypeAdapter[T]
+    resp: str, *, thinking_key: str | None = None, model: type[T]
 ) -> tuple[T | list[T], str | None]: ...
 
 
 class JsonResponseError(Exception):
-    """
-    Custom exception for JSON response parsing errors.
-    """
+    """Raised when an LLM JSON response cannot be parsed or validated."""
 
     def __init__(self, message: str, resp: str | None = None, result: object = None, thinking_text: str | None = None):
         super().__init__(message)
@@ -52,20 +55,15 @@ class JsonResponseError(Exception):
 
 
 def parse_json_response[T](
-    resp: str, *, thinking_key: str | None = None, model: pydantic.TypeAdapter[T] | None = None
+    resp: str, *, thinking_key: str | None = None, model: type[T] | None = None
 ) -> tuple[list[T] | T | dict | list[dict], str | None]:
-    """
-    Parse the JSON response from the AI model.
-    """
+    """Parse an LLM JSON response and optionally coerce it into model with lax typing."""
     thinking_text: str | None = None
 
     if isinstance(resp, str):
-        resp = resp.strip().lstrip("```json").rstrip("```")
+        resp = resp.strip().removeprefix("```json").removeprefix("```").removesuffix("```").strip()
     if thinking_key is not None:
-        _thinking = False
         resp, thinking_text = parse_thinking(resp, key=thinking_key)
-        if thinking_text:
-            _thinking = True
     try:
         result = json.loads(resp)
     except json.JSONDecodeError:
@@ -73,36 +71,18 @@ def parse_json_response[T](
 
     if model is not None:
         try:
+            # LLM JSON occasionally stringifies ints or floats (e.g. "12", 13.0), so keep coercion lax here.
             result = (
-                [model.validate_python(x) for x in result]
+                [msgspec.convert(x, model, strict=False) for x in result]
                 if isinstance(result, list)
-                else model.validate_python(result)
+                else msgspec.convert(result, model, strict=False)
             )
-        except pydantic.ValidationError:
+        except msgspec.ValidationError:
             raise JsonResponseError(
                 f"Failed to validate response with model {model}", result=result, thinking_text=thinking_text
             )
 
     return result, thinking_text
-
-
-@dataclass
-class TooManyRequestsError(Exception):
-    """Retry delay in seconds."""
-
-    retry_delay: int
-    message: str | None = None
-    response: niquests.Response | None = None
-
-    def __post_init__(self):
-        if not self.response:
-            return
-
-        logs.debug("Too many request headers", self.response.headers)
-        try:
-            logs.debug("Too many request JSON body", self.response.json())
-        except Exception:
-            logs.debug("Too many request text Body", self.response.headers)
 
 
 def check_http_response(resp: niquests.Response) -> dict:
@@ -156,18 +136,7 @@ def retry_async(
     on_retry: Callable[[Exception, int, float], None] | None = None,
     reraise_on_final_attempt: bool = True,
 ) -> _RetryDecorator | _RetryOptionalDecorator:
-    """
-    Async retry decorator with exponential backoff and jitter.
-
-    Args:
-        max_attempts: Maximum number of retry attempts
-        delay: Initial delay between retries in seconds
-        backoff_factor: Multiplier for delay after each failed attempt
-        jitter: Add random jitter to delay to avoid thundering herd
-        exceptions: Exception types to retry on (tuple or single exception)
-        on_retry: Optional callback function called on each retry
-        reraise_on_final_attempt: Whether to reraise the exception on final failure
-    """
+    """Retry an async callable with exponential backoff and optional jitter."""
     if isinstance(exceptions, type):
         exceptions = (exceptions,)
 
@@ -194,7 +163,6 @@ def retry_async(
                             raise
                         return None
 
-                    # Calculate delay with optional jitter
                     if isinstance(e, TooManyRequestsError):
                         actual_delay = e.retry_delay * (0.5 + random.random() if jitter else 1)
                         logs.debug(
@@ -212,7 +180,6 @@ def retry_async(
                         current_delay *= backoff_factor
                         _backoff_factor = backoff_factor
 
-                    # Call retry callback if provided
                     if on_retry is not None:
                         on_retry(e, attempt, actual_delay)
 
@@ -220,11 +187,9 @@ def retry_async(
                     if _backoff_factor is not None:
                         current_delay *= _backoff_factor
                 except Exception as e:
-                    # Non-retryable exception
                     logs.error(f"Function {func_name} failed with non-retryable exception: {type(e).__name__}: {e}")
                     raise
 
-            # This should never be reached, but just in case
             if last_exception and reraise_on_final_attempt:
                 raise last_exception
             return None

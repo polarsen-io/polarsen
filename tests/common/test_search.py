@@ -1,7 +1,6 @@
 import datetime as dt
 import json
 
-import niquests
 import pytest
 from tracktolib.pg_sync import insert_many
 
@@ -82,14 +81,14 @@ def test_search_close_messages(loop, engine, monkeypatch, vectors, query_vec, ex
             insert_many(cur, "ai.mistral_group_embeddings", [{"group_id": group["id"], "embedding": json.dumps(vec)}])
     engine.commit()
 
-    async def fake_embed(_session, _question):
+    async def fake_embed(_question, **_kwargs):
         return [query_vec], {"total": 1, "input": 1, "output": 0}
 
     monkeypatch.setitem(search_module._EMBEDDINGS_FNS, "mistral", fake_embed)
 
     async def _run():
-        async with get_conn(PG_URL) as conn, niquests.AsyncSession() as session:
-            return await search_close_messages(session, conn, chat_id=chat["id"], question="q", limit=5)
+        async with get_conn(PG_URL) as conn:
+            return await search_close_messages(conn, chat_id=chat["id"], question="q", limit=5)
 
     results = loop.run_until_complete(_run())
     assert [r["title"] for r in results] == expected_titles

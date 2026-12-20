@@ -1,32 +1,33 @@
-import json
 import os
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-import asyncpg
-from collections.abc import AsyncIterator, Mapping
 
-from fastapi import APIRouter, FastAPI, Depends, Query, Request
+import asyncpg
+from fastapi import APIRouter, Depends, FastAPI, Query, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+import msgspec
 from starlette import status
 from tracktolib.utils import BytesBuffer
 
-from polarsen.common.chat import ChatSession, set_auth_headers
-from polarsen.logs import logs
-from polarsen.s3_utils import s3_file_upload, s3_delete_object
-from polarsen.utils import compute_md5
 from polarsen import env
-from .data import User as UserDB, Question as QuestionDB, check_access_to_chat
+from polarsen.common.chat import ChatSession
 from polarsen.db import ChatUpload as ChatUploadDB, DbChat
 from polarsen.db.crypto import get_fernet
-from .dependencies import connect_pg, get_conn, get_client, get_s3_client, require_internal_api_token
-from .models import NewUser, User, AIModel, AskQuestion, EmbeddingResult, Status, ChatUpload, ChatType
-from .utils import APIException, get_user, ErrorCode
+from polarsen.logs import logs
+from polarsen.s3_utils import s3_delete_object, s3_file_upload
+from polarsen.utils import compute_md5
+from .data import Question as QuestionDB, User as UserDB, check_access_to_chat
+from .dependencies import connect_pg, get_client, get_conn, get_s3_client, require_internal_api_token
+from .models import AIModel, AskQuestion, ChatType, ChatUpload, EmbeddingResult, NewUser, Status, User
+from .utils import APIException, ErrorCode, get_user
 
 
 VERSION = "0.1.0"
 
 
-# See: https://github.com/pydantic/pydantic/issues/9406#issuecomment-2104224328
-Mapping.register(asyncpg.Record)  # type: ignore[method-assign]
+class _ExportHeader(msgspec.Struct):
+    id: int | str
 
 
 @asynccontextmanager
@@ -115,7 +116,6 @@ async def _ask_question(
     user_id: int,
     model: str,
     conn=Depends(get_conn),
-    session=Depends(get_client),
 ) -> AskQuestion:
     """Ask a question regarding a chat."""
     if not await check_access_to_chat(conn, chat_id, user_id):
@@ -126,10 +126,9 @@ async def _ask_question(
         )
     chat_sessions = ChatSession.get_session(model_name=model, api_key=api_key, rag_api_key=env.MISTRAL_API_KEY or "")
     chat_username = await UserDB.get_telegram_chat_username(conn, chat_id, user_id)
-    with set_auth_headers(session, api_key):
-        resp, debug = await chat_sessions.ask_rag(
-            conn=conn, chat_id=chat_id, session=session, question=question, user=chat_username, limit=3
-        )
+    resp, debug = await chat_sessions.ask_rag(
+        conn=conn, chat_id=chat_id, question=question, user=chat_username, limit=3
+    )
     meta = await conn.fetchval("SELECT meta FROM general.users WHERE id = $1", user_id)
     _question = QuestionDB(
         question=question,
@@ -172,12 +171,10 @@ async def _iter_body(content: bytes) -> AsyncIterator[bytes]:
 def _get_export_chat_internal_code(content: bytes) -> str | None:
     """Return the chat internal code declared by an exported chat file, if it can be read."""
     try:
-        export = json.loads(content)
-    except (json.JSONDecodeError, UnicodeDecodeError):
+        header = msgspec.json.decode(content, type=_ExportHeader)
+    except msgspec.DecodeError:
         return None
-    if not isinstance(export, dict) or "id" not in export:
-        return None
-    return str(export["id"])
+    return str(header.id)
 
 
 async def _check_upload_target_access(conn: asyncpg.Connection, user_id: int, content: bytes) -> None:
@@ -343,6 +340,13 @@ async def _get_models() -> list[AIModel]:
 
 
 app.include_router(internal)
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_exception_handler(_: Request, exc: RequestValidationError):
+    # Strip raw input from 422 details so secrets (e.g. api_keys) are never echoed back or logged.
+    sanitized = [{k: v for k, v in err.items() if k != "input"} for err in exc.errors()]
+    return JSONResponse(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, content={"detail": sanitized})
 
 
 @app.exception_handler(APIException)

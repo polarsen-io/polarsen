@@ -1,17 +1,23 @@
 import datetime as dt
 from collections.abc import Awaitable, Callable
-from typing import TypedDict
+from typing import Protocol, TypedDict
 
 import asyncpg
-import pydantic
-from niquests import AsyncSession
+import msgspec
 
 from polarsen.db import UsageToken
 from .models import mistral
 
-type EmbeddingsFn = Callable[[AsyncSession, str | list[str]], Awaitable[tuple[list[list[float]], UsageToken]]]
 
-_EMBEDDINGS_FNS: dict[str, EmbeddingsFn] = {"mistral": mistral.fetch_embeddings}
+class EmbeddingsFn(Protocol):
+    def __call__(
+        self, inputs: str | list[str], *, api_key: str | None = None
+    ) -> Awaitable[tuple[list[list[float]], UsageToken]]: ...
+
+
+_EMBEDDINGS_FNS: dict[str, Callable[..., Awaitable[tuple[list[list[float]], UsageToken]]]] = {
+    "mistral": mistral.fetch_embeddings,
+}
 
 _SEARCH_EMBEDDINGS_QUERY = """
                            select group_id,
@@ -48,30 +54,6 @@ _SEARCH_EMBEDDINGS_QUERY = """
                            """
 
 
-async def _get_group_messages(
-    conn: asyncpg.Connection,
-    group_id: int,
-):
-    messages = await conn.fetch(
-        """
-        SELECT cm.chat_id,
-               cm.id,
-               cu.username,
-               sent_at,
-               language,
-               message
-        FROM general.chat_messages cm
-                 left join general.chat_users cu on cu.id = cm.chat_user_id
-        where cm.message <> ''
-          and cm.id in (SELECT msg_id from ai.message_group_chats where group_id = $1)
-        order by sent_at
-        """,
-        group_id,
-    )
-
-    return messages
-
-
 class ChatMessage(TypedDict):
     id: int
     user: str
@@ -89,18 +71,16 @@ class CloseEmbedding(TypedDict):
     messages: list[ChatMessage]
 
 
-_CloseEmbeddingType = pydantic.TypeAdapter(CloseEmbedding)
-
-
 async def search_close_messages(
-    session: AsyncSession,
     conn: asyncpg.Connection,
     chat_id: int,
     question: str,
     model_name: str = "mistral",
     limit: int = 3,
+    api_key: str | None = None,
 ) -> list[CloseEmbedding]:
+    """Embed question and return the closest message groups in chat_id."""
     embeddings_fn = _EMBEDDINGS_FNS[model_name]
-    embeddings, _ = await embeddings_fn(session, question)
+    embeddings, _ = await embeddings_fn(question, api_key=api_key)
     results = await conn.fetch(_SEARCH_EMBEDDINGS_QUERY, embeddings[0], limit, chat_id)
-    return [_CloseEmbeddingType.validate_python(dict(x)) for x in results]
+    return [msgspec.convert(dict(x), CloseEmbedding) for x in results]

@@ -1,28 +1,34 @@
-from __future__ import annotations
-
+from collections.abc import Iterable
 import datetime as dt
 import json
 import time
 import uuid
-from typing import TypedDict, Iterable, Unpack, NotRequired, Literal, cast, TYPE_CHECKING
+from typing import NotRequired, TypedDict, Unpack
 
 import asyncpg
-
-if TYPE_CHECKING:
-    from mistralai.client import models as mistral_models
-    from openai.types import chat as openai_chat_types
-    from niquests import AsyncSession
-
-from pydantic.type_adapter import TypeAdapter
+import msgspec
+from padwan_ai import ChatMessage, GeminiClient, GrokClient, MistralClient, OpenAIClient
+from padwan_ai.gemini.models import CompletionBody, GenerationConfig
 from rich.progress import track
 
-from polarsen.common.utils import setup_session_model, AISource
-from polarsen.common.models import mistral, grok, gemini, self_hosted, openai
+from polarsen.common.models import mistral
 from polarsen.common.models.utils import parse_json_response
-from polarsen.db import GroupMethod, Requests, MessageGroupChat, MessageGroup, get_unique_identifier, UsageToken
+from polarsen.common.utils import AISource, get_source_from_model, open_llm_client
+from polarsen.db import GroupMethod, MessageGroup, MessageGroupChat, Requests, UsageToken, get_unique_identifier
 from polarsen.logs import logs
 
-__all__ = ("get_messages_by_dates", "apply_conversation_segmentation", "MessageLite", "ParamsV2", "SEGMENTATION_MODEL")
+
+class _GeminiGenConfig(GenerationConfig, total=False):
+    seed: int
+
+
+__all__ = (
+    "MessageLite",
+    "ParamsV2",
+    "SEGMENTATION_MODEL",
+    "apply_conversation_segmentation",
+    "get_messages_by_dates",
+)
 
 GROUPING_V2 = GroupMethod(name="v2", internal_code="v2")
 
@@ -39,8 +45,6 @@ class MessageLite(TypedDict):
     s: str  # sent at UTC
     username: str  # Username
 
-
-_MessageLiteType = TypeAdapter(MessageLite)
 
 _MESSAGES_BY_DATE = """
                     select cm.id,
@@ -62,14 +66,9 @@ _MESSAGES_BY_DATE = """
 async def get_messages_by_dates(
     conn: asyncpg.Connection, chat_id: int, dates: list[dt.date], force: bool = False
 ) -> tuple[Iterable[MessageLite], int]:
-    """
-    Retrieve messages from the database for the given dates.
-    Replies to messages of the filtered dates are also included.
-    For instance, if the date is 2023-10-01, messages sent
-    on 2023-10-01 and replies sent later to those messages are returned.
-    """
+    """Retrieve messages (and later replies to them) for the given dates."""
     _data = await conn.fetch(_MESSAGES_BY_DATE, dates, chat_id)
-    return (_MessageLiteType.validate_python(dict(x)) for x in _data), len(_data)
+    return (msgspec.convert(dict(x), MessageLite) for x in _data), len(_data)
 
 
 NB_MIN_MESSAGES = 3
@@ -106,136 +105,69 @@ Expected output:
 """
 
 
-async def _fetch_mistral_segmentation(
-    session: AsyncSession,
-    messages: list[MessageLite],
+async def _fetch_segmentation(
+    messages: list[dict],
     users: dict,
     lang: str,
+    *,
     model_name: str | None = None,
     agent_id: str | None = None,
-    response_format: mistral_models.ResponseFormats = "text",
     temperature: float = BASE_TEMP,
-    random_seed: int | None = 2604,
-):
-    """
-    Fetch conversation segmentation from the Mistral model.
-    """
-    from mistralai.client.models import (
-        ResponseFormatTypedDict,
-        SystemMessageTypedDict,
-        UserMessageTypedDict,
-        ChatCompletionRequestTypedDict,
-        ChatCompletionRequestMessageTypedDict,
-    )
-
-    _messages = "[MESSAGES]" + json.dumps(messages) + "[/MESSAGES]"
-    _users = "[USERS]" + json.dumps(users) + "[/USERS]"
-
-    _response_format = ResponseFormatTypedDict(type=response_format)
-    if model_name is not None:
-        req_messages: list[ChatCompletionRequestMessageTypedDict] = [
-            SystemMessageTypedDict(content=_PROMPT.format(lang=lang, nb_min_messages=NB_MIN_MESSAGES), role="system"),
-            UserMessageTypedDict(content=_messages, role="user"),
-            UserMessageTypedDict(content=_users, role="user"),
-        ]
-        request = ChatCompletionRequestTypedDict(
-            messages=req_messages,
-            model=model_name,
-            response_format=_response_format,
-            random_seed=random_seed,
-            # ResponseFormat(type=response_format)
-            temperature=temperature,
-        )
-        resp, token, payload = await mistral.fetch_completion(session, request)
-    elif agent_id is not None:
-        req_messages = [mistral_models.UserMessage(content=_messages), mistral_models.UserMessage(content=_users)]
-        request = mistral_models.AgentsCompletionRequestTypedDict(
-            messages=req_messages,
-            agent_id=agent_id,
-            response_format=_response_format,
-            random_seed=random_seed,
-        )
-        resp, token, payload = await mistral.fetch_agent_completion(session, request)
-    else:
-        raise ValueError("Either model_name or agent_id must be provided")
-    return resp, token, cast(dict, payload)
-
-
-async def _fetch_gemini_segmentation(
-    session: AsyncSession,
-    messages: list[MessageLite],
-    users: dict,
-    lang: str,
-    model_name: str,
-    temperature: float | None = None,
     seed: int | None = 2604,
     disable_thinking: bool = True,
-):
-    """
-    Fetch conversation segmentation from the Mistral model.
-    """
-    from google.genai.types import GenerateContentConfig, Content, Part, ThinkingConfig
+    api_key: str | None = None,
+    timeout: float = 60,
+) -> tuple[str, UsageToken, dict]:
+    """Fetch conversation segmentation JSON from the configured LLM provider via padwan-ai."""
+    system_prompt = _PROMPT.format(lang=lang, nb_min_messages=NB_MIN_MESSAGES)
+    msg_text = "[MESSAGES]" + json.dumps(messages) + "[/MESSAGES]"
+    users_text = "[USERS]" + json.dumps(users) + "[/USERS]"
+    chat_messages: list[ChatMessage] = [
+        {"role": "system", "content": system_prompt},
+        {"role": "user", "content": msg_text},
+        {"role": "user", "content": users_text},
+    ]
 
-    config = GenerateContentConfig(
-        temperature=temperature,
-        seed=seed,
-        system_instruction=Content(
-            parts=[Part.from_text(text=_PROMPT.format(lang=lang, nb_min_messages=NB_MIN_MESSAGES))],
-        ),
-        thinking_config=ThinkingConfig(thinking_budget=0) if disable_thinking else None,
-    )
-    contents = [
-        Content(
-            role="user",
-            parts=[
-                Part.from_text(text="[MESSAGES]" + json.dumps(messages) + "[/MESSAGES]"),
-                Part.from_text(text="[USERS]" + json.dumps(users) + "[/USERS]"),
-            ],
+    if agent_id is not None:
+        return await mistral.fetch_agent_completion(
+            agent_id, chat_messages[1:], random_seed=seed, api_key=api_key, timeout=timeout
         )
-    ]
 
-    resp, token, payload = await gemini.fetch_completion(session, model=model_name, contents=contents, config=config)
-    return resp, token, payload
+    if model_name is None:
+        raise ValueError("Either model_name or agent_id must be provided")
 
-
-async def _fetch_openai_segmentation(
-    session: AsyncSession,
-    messages: list[MessageLite],
-    users: dict,
-    lang: str,
-    model_name: str,
-    temperature: float = BASE_TEMP,
-    seed: int | None = 2604,
-    source: Literal["openai", "grok", "self_hosted"] = "openai",
-):
-    """
-    Fetch conversation segmentation from the OpenAI model.
-    """
-    match source:
-        case "openai":
-            fn = openai.fetch_chat_completion
-        case "grok":
-            fn = grok.fetch_chat_completion
-        case "self_hosted":
-            fn = self_hosted.fetch_chat_completion
-        case _:
-            raise ValueError(f"Unknown source {source!r} for OpenAI segmentation")
-    _messages = "[MESSAGES]" + json.dumps(messages) + "[/MESSAGES]"
-    _users = "[USERS]" + json.dumps(users) + "[/USERS]"
-
-    chat_messages: list[openai_chat_types.ChatCompletionMessageParam] = [
-        {"role": "system", "content": _PROMPT.format(lang=lang, nb_min_messages=NB_MIN_MESSAGES)},
-        {"role": "user", "content": _messages},
-        {"role": "user", "content": _users},
-    ]
-    resp, token, payload = await fn(
-        session,
-        model=model_name,  # type: ignore
-        messages=chat_messages,
+    async with open_llm_client(
+        model_name,
+        api_key=api_key,
         temperature=temperature,
-        seed=seed,
-    )
-    return resp, token, payload
+        timeout=timeout,
+        disable_thinking=disable_thinking,
+    ) as client:
+        if isinstance(client, GeminiClient) and seed is not None:
+            gen_config: _GeminiGenConfig = {"temperature": temperature, "seed": seed}
+            if client.thinking_config:
+                gen_config["thinkingConfig"] = client.thinking_config
+            body: CompletionBody = {
+                "contents": [{"role": "user", "parts": [{"text": msg_text}, {"text": users_text}]}],
+                "systemInstruction": {"parts": [{"text": system_prompt}]},
+                "generationConfig": gen_config,
+            }
+            data, token = await client.complete(body)
+            candidates = data.get("candidates") or []
+            parts = candidates[0].get("content", {}).get("parts", []) if candidates else []
+            content = "".join(p.get("text", "") for p in parts if not p.get("thought"))
+            return content, token, dict(body)
+
+        if isinstance(client, (OpenAIClient, GrokClient, MistralClient)):
+            extra_params = (
+                ({"random_seed": seed} if isinstance(client, MistralClient) else {"seed": seed})
+                if seed is not None
+                else None
+            )
+            chat_resp, token = await client.complete_chat(chat_messages, extra_params=extra_params)
+        else:
+            chat_resp, token = await client.complete_chat(chat_messages)
+        return chat_resp["content"] or "", token, {"model": model_name, "messages": chat_messages}
 
 
 class ConversationSegResult(TypedDict):
@@ -244,11 +176,7 @@ class ConversationSegResult(TypedDict):
     ids: list[int]
 
 
-_ConversationSegResultType = TypeAdapter(ConversationSegResult)
-
-
 async def apply_conversation_segmentation(
-    session: AsyncSession,
     messages: Iterable[MessageLite],
     source: AISource,
     lang: str,
@@ -262,68 +190,36 @@ async def apply_conversation_segmentation(
     meta: dict | None = None,
     raise_invalid_ids: bool = True,
     disable_thinking: bool = True,
+    api_key: str | None = None,
+    timeout: float = 60,
 ) -> tuple[list[ConversationSegResult], set[int], UsageToken, set[int]]:
-    """
-    Apply conversation segmentation to the messages.
-    Returns a list of conversations, a set of message ids that were not classified,
-    and the number of tokens used.
-    """
-    _messages, _ids, _users = [], set(), dict()
+    """Segment messages into discussions and return `(results, missing_ids, token, invalid_ids)`."""
+    _messages, _ids, _users = [], set(), {}
     for x in messages:
         _msg = {k: v for k, v in x.items() if v is not None}
         _messages.append(_msg)
         _ids.add(_msg["id"])
         _users[x["u"]] = _msg.pop("username")
 
-    # Whether the model is thinking
-    _thinking: bool | None = None
+    _thinking: bool | None = (not disable_thinking) if source == "gemini" else None
     start = time.time()
-    match source:
-        case "mistral":
-            resp, token, payload = await _fetch_mistral_segmentation(
-                session=session,
-                messages=_messages,
-                users=_users,
-                model_name=model_name,
-                agent_id=mistral.MISTRAL_AGENTS[agent_name] if agent_name else None,
-                lang=lang,
-                response_format="text",
-                temperature=temperature,
-                random_seed=seed,
-            )
-        case "gemini":
-            if model_name is None:
-                raise ValueError("Model name must be provided for gemini")
-            resp, token, payload = await _fetch_gemini_segmentation(
-                session=session,
-                messages=_messages,
-                users=_users,
-                model_name=model_name,
-                lang=lang,
-                temperature=temperature,
-                seed=seed,
-                disable_thinking=disable_thinking,
-            )
-            _thinking = not disable_thinking
-        case "openai" | "grok" | "self_hosted":
-            if model_name is None:
-                raise ValueError("Model name must be provided for openai")
-            resp, token, payload = await _fetch_openai_segmentation(
-                session=session,
-                messages=_messages,
-                users=_users,
-                model_name=model_name,
-                lang=lang,
-                temperature=temperature,
-                seed=seed,
-                source=source,
-            )
-        case _:
-            raise ValueError(f"Unknown model name {model_name!r}")
+    agent_id = mistral.MISTRAL_AGENTS[agent_name] if (source == "mistral" and agent_name) else None
+    resp, token, payload = await _fetch_segmentation(
+        messages=_messages,
+        users=_users,
+        lang=lang,
+        model_name=model_name,
+        agent_id=agent_id,
+        temperature=temperature,
+        seed=seed,
+        disable_thinking=disable_thinking,
+        api_key=api_key,
+        timeout=timeout,
+    )
 
     thinking_text: str | None = None
     try:
-        result, thinking_text = parse_json_response(resp, model=_ConversationSegResultType)
+        result, thinking_text = parse_json_response(resp, model=ConversationSegResult)
     finally:
         if conn:
             _meta: dict = {**(meta or {}), "elapsed": time.time() - start, "thinking": _thinking}
@@ -336,7 +232,6 @@ async def apply_conversation_segmentation(
     results = result if isinstance(result, list) else [result]
 
     res_ids = {_id for res in results for _id in res["ids"]}
-    # Check that ids exists from the original messages
     _invalid_ids = set()
     for _id in res_ids:
         if _id not in _ids:
@@ -358,10 +253,7 @@ class ParamsV2(TypedDict):
 
 
 async def _get_processed_days(conn: asyncpg.Connection, chat_id: int) -> set[dt.date]:
-    """
-    Returns the set of days that have messages have already been processed.
-    Not all messages of the day needs to be processed, just one message.
-    """
+    """Return the set of days that already have at least one grouped message."""
     query = """
             select distinct (mg.meta ->> 'day') ::date as day
             from ai.message_group_chats mgc
@@ -372,30 +264,24 @@ async def _get_processed_days(conn: asyncpg.Connection, chat_id: int) -> set[dt.
             order by day
             """
     rows = await conn.fetch(query, chat_id)
-    return set(x["day"] for x in rows)
+    return {x["day"] for x in rows}
 
 
 async def run_group_messages(
     conn: asyncpg.Connection,
-    session: AsyncSession,
     chat_id: int,
     user_id: int,
     show_progress: bool = False,
     force: bool = False,
     lang: str = "french",
     api_key: str | None = None,
+    timeout: float = 60,
     **params: Unpack[ParamsV2],
 ):
-    """
-    Group messages into discussions.
-    Also compute the summary for each discussion in the specified `lang` language.
-    """
-    source, model_name, agent_name = setup_session_model(
-        session,
-        model_name=params.get("model_name"),
-        agent_name=params.get("agent_name"),
-        api_key=api_key,
-    )
+    """Group messages into discussions and summarize each discussion in `lang`."""
+    model_name = params.get("model_name")
+    agent_name = params.get("agent_name")
+    source = get_source_from_model(model_name=model_name, agent_name=agent_name)
 
     _days = params.get("days")
     _temperature = params.get("temperature", BASE_TEMP)
@@ -405,10 +291,7 @@ async def run_group_messages(
 
     if not _days:
         from_date = params.get("from_date")
-        if not force:
-            processed_days = await _get_processed_days(conn, chat_id)
-        else:
-            processed_days = set()
+        processed_days = set() if force else await _get_processed_days(conn, chat_id)
         days = await conn.fetch(
             """
             SELECT distinct cm.sent_at::date as d
@@ -436,7 +319,6 @@ async def run_group_messages(
         start = time.time()
 
         discussions, missing_ids, token, invalid_ids = await apply_conversation_segmentation(
-            session,
             messages,
             conn=conn,
             lang=lang,
@@ -448,6 +330,8 @@ async def run_group_messages(
             run_id=run_id,
             disable_thinking=_disable_thinking,
             user_id=user_id,
+            api_key=api_key,
+            timeout=timeout,
         )
         if invalid_ids:
             logs.warning(f"Invalid ids found: {invalid_ids}")
