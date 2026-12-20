@@ -37,6 +37,9 @@ if [[ ! -f "infra/.env" ]]; then
     -e "s|^INTERNAL_API_TOKEN=.*|INTERNAL_API_TOKEN=${_internal_token}|" \
     -e "s|^POLARSEN_KMS_KEY=.*|POLARSEN_KMS_KEY=${_kms_key}|" \
     infra/template.env > "infra/.env"
+elif ! grep -q '^POLARSEN_KMS_KEY=' "infra/.env"; then
+  _kms_key="$(head -c 32 /dev/urandom | base64 | tr '+/' '-_' | tr -d '\n')"
+  printf '\nPOLARSEN_KMS_KEY=%s\n' "${_kms_key}" >> "infra/.env"
 fi
 
 ./bin/start.sh up -d db s3

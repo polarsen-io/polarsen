@@ -7,7 +7,7 @@ import pytest
 from tracktolib.pg_sync import fetch_one, insert_many
 
 from polarsen.cli.db import rotate_user_api_keys
-from polarsen.db.crypto import decrypt_secret, encrypt_secret, is_fernet_token
+from polarsen.db.crypto import ENC_PREFIX, decrypt_secret, encrypt_secret, is_encrypted
 from polarsen.pg import get_conn
 from tests.api.conftest import USERS
 from tests.conftest import PG_URL
@@ -122,11 +122,20 @@ class TestUsers:
             assert stored_keys is not None
             for provider, plaintext in expected_keys.items():
                 assert stored_keys[provider] != plaintext
-                assert is_fernet_token(stored_keys[provider])
+                assert stored_keys[provider].startswith(ENC_PREFIX)
+                assert is_encrypted(stored_keys[provider])
             assert resp.json()["api_keys"] == expected_keys
             assert {k: v for k, v in payload.items() if k != "api_keys"} == db_row
+            # Updating the user without api_keys must preserve existing stored keys
+            keep_resp = client.post("/users", json={"telegram_id": payload["telegram_id"], "first_name": "Updated"})
+            assert keep_resp.status_code == HTTPStatus.OK, keep_resp.text
+            assert keep_resp.json()["api_keys"] == expected_keys
         else:
             assert payload == db_row
+
+    def test_rejects_control_char_api_key(self, client):
+        resp = client.post("/users", json={"telegram_id": "bad-key-user", "api_keys": {"openai": "sk-bad\nkey"}})
+        assert resp.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
 
     def test_rotate_user_api_keys(self, engine, loop, monkeypatch):
         old_key = Fernet.generate_key().decode("ascii")
@@ -154,7 +163,7 @@ class TestUsers:
         plain_row = fetch_one(engine, "SELECT api_keys FROM general.users WHERE id = %s", users[0]["id"])
         enc_row = fetch_one(engine, "SELECT api_keys FROM general.users WHERE id = %s", users[1]["id"])
         assert plain_row is not None and enc_row is not None
-        assert is_fernet_token(plain_row["api_keys"]["openai"])
+        assert plain_row["api_keys"]["openai"].startswith(ENC_PREFIX)
         assert decrypt_secret(plain_row["api_keys"]["openai"]) == "sk-legacy"
         assert decrypt_secret(enc_row["api_keys"]["gemini"]) == "sk-old"
 

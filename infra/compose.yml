@@ -108,11 +108,12 @@ services:
         PROJECT_MODE: "bot"
 
     restart: unless-stopped
-    env_file: .env
     environment:
       - PYTHONUNBUFFERED=1
-      - API_URL=${API_URL:-http://api:5050}
+      - BOT_TOKEN=${BOT_TOKEN:-}
+      - API_URI=${API_URI:-http://api:5050}
       - INTERNAL_API_TOKEN=${INTERNAL_API_TOKEN:-dev-internal-api-token}
+      - SENTRY_DSN=${SENTRY_DSN:-}
     command: [ "start", "-vv" ]
     depends_on:
       - api

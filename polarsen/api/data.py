@@ -61,7 +61,10 @@ class User:
                               telegram_id = COALESCE(EXCLUDED.telegram_id, t.telegram_id),
                               internal_code = COALESCE(EXCLUDED.internal_code, t.internal_code),
                               meta = COALESCE(t.meta, '{}') || EXCLUDED.meta,
-                              api_keys = COALESCE(t.api_keys, '{}') || EXCLUDED.api_keys
+                              api_keys = CASE
+                                  WHEN EXCLUDED.api_keys IS NULL THEN t.api_keys
+                                  ELSE COALESCE(t.api_keys, '{}') || EXCLUDED.api_keys
+                              END
             """,
         )
         if user_id is None:
