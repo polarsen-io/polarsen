@@ -1,6 +1,5 @@
 import textwrap
 from enum import Enum
-from typing import Any
 
 import asyncpg
 from pydantic import TypeAdapter
@@ -21,7 +20,7 @@ def check_32_bit(n):
     return n < 1 << 31
 
 
-def coerce_str_to_int(data: Any) -> int:
+def coerce_str_to_int(data: int | str | None) -> int:
     if data is None:
         return -1
     try:
@@ -128,20 +127,13 @@ _GET_USER_QUERY = """
                          api_keys,
                          meta
                   from general.users
-                  where ($1::int is null or id = $1)
-                     OR ($2::text is not null and telegram_id = $2)
+                  where telegram_id = $1
                   """
 
 
-async def get_user(conn: asyncpg.Connection, user_id: int | None = None, telegram_id: str | None = None) -> User | None:
-    """Load user data by user ID."""
-    if user_id is None and telegram_id is None:
-        raise ValueError("Either user_id or telegram_id must be provided")
-    user = await conn.fetchrow(
-        _GET_USER_QUERY,
-        user_id,
-        telegram_id,
-    )
+async def get_user(conn: asyncpg.Connection, telegram_id: str) -> User | None:
+    """Load user data by Telegram ID."""
+    user = await conn.fetchrow(_GET_USER_QUERY, telegram_id)
     if user is None:
         return None
 

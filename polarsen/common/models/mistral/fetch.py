@@ -1,17 +1,15 @@
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 import niquests
 
 if TYPE_CHECKING:
-    from mistralai.models import (
+    from mistralai.client.models import (
         AgentsCompletionRequestTypedDict,
-        EmbeddingRequestTypedDict,
         ChatCompletionRequestTypedDict,
     )
 else:
-    EmbeddingRequestTypedDict = dict
     ChatCompletionRequestTypedDict = dict
     AgentsCompletionRequestTypedDict = dict
 
@@ -49,7 +47,7 @@ def _check_resp(resp: niquests.Response) -> dict:
 async def fetch_completion(
     session: niquests.AsyncSession,
     request: ChatCompletionRequestTypedDict,
-) -> tuple[Any, UsageToken, ChatCompletionRequestTypedDict]:
+) -> tuple[str, UsageToken, ChatCompletionRequestTypedDict]:
     response = await session.post(
         "https://api.mistral.ai/v1/chat/completions",
         json=request,
@@ -73,10 +71,7 @@ async def fetch_embeddings(
     inputs: str | list[str],
     model_name: str = "mistral-embed",
 ) -> tuple[list[list[float]], UsageToken]:
-    request = EmbeddingRequestTypedDict(
-        model=model_name,
-        input=inputs,  # pyright: ignore[reportCallIssue]
-    )
+    request = {"model": model_name, "input": inputs}
 
     response = await session.post(
         "https://api.mistral.ai/v1/embeddings",

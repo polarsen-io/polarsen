@@ -1,6 +1,6 @@
 import datetime as dt
 from types import EllipsisType
-from typing import TypedDict, NotRequired, Sequence, Mapping, Any, TypeIs, overload, Literal
+from typing import TypedDict, NotRequired, Sequence, Mapping, TypeIs, overload, Literal
 
 import psycopg
 from tracktolib.pg_sync import fetch_all
@@ -36,7 +36,7 @@ NOT_SET: NotSet = ...
 DEFAULT_DATETIME = dt.datetime(2024, 1, 1, 10, 0, 0)
 
 
-def is_not_set(value: Any) -> TypeIs[NotSet]:
+def is_not_set(value: object) -> TypeIs[NotSet]:
     return value is NOT_SET
 
 
@@ -84,10 +84,13 @@ def load_chat_types(engine: psycopg.Connection, as_dict: Literal[True]) -> Mappi
 
 
 def load_chat_types(engine: psycopg.Connection, as_dict: bool = False) -> Sequence[ChatType] | Mapping[str, ChatType]:
-    data: list[Any] = fetch_all(engine, "SELECT id, name, internal_code FROM general.chat_types")
+    rows: list[ChatType] = [
+        {"id": x["id"], "name": x["name"], "internal_code": x["internal_code"]}
+        for x in fetch_all(engine, "SELECT id, name, internal_code FROM general.chat_types")
+    ]
     if as_dict:
-        return {x["internal_code"]: x for x in data}
-    return [{"id": x["id"], "name": x["name"], "internal_code": x["internal_code"]} for x in data]
+        return {x["internal_code"]: x for x in rows}
+    return rows
 
 
 class Chat(TypedDict):

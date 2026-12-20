@@ -29,7 +29,7 @@ async def fetch_chat_completion(
     temperature: float | None = None,
     seed: int | None = None,
     *,
-    endpoint: Literal["https://api.openai.com/v1"],
+    endpoint: Literal["https://api.openai.com/v1"] = "https://api.openai.com/v1",
 ) -> tuple[str, UsageToken, dict]: ...
 
 
