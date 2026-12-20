@@ -1,11 +1,45 @@
 import asyncio
+from collections.abc import Awaitable, Callable
 import functools
 import random
-from typing import Any, Callable, Type
+from typing import Literal, Protocol, Type, overload
 
 from polarsen.logs import logs
 
 __all__ = ("retry_async",)
+
+
+class _RetryDecorator(Protocol):
+    def __call__[**P, R](self, func: Callable[P, Awaitable[R]]) -> Callable[P, Awaitable[R]]: ...
+
+
+class _RetryOptionalDecorator(Protocol):
+    def __call__[**P, R](self, func: Callable[P, Awaitable[R]]) -> Callable[P, Awaitable[R | None]]: ...
+
+
+@overload
+def retry_async(
+    max_attempts: int = 3,
+    delay: float = 1.0,
+    backoff_factor: float = 2.0,
+    jitter: bool = True,
+    exceptions: Type[Exception] | tuple[Type[Exception], ...] = (Exception,),
+    on_retry: Callable[[Exception, int, float], None] | None = None,
+    reraise_on_final_attempt: Literal[True] = True,
+) -> _RetryDecorator: ...
+
+
+@overload
+def retry_async(
+    max_attempts: int = 3,
+    delay: float = 1.0,
+    backoff_factor: float = 2.0,
+    jitter: bool = True,
+    exceptions: Type[Exception] | tuple[Type[Exception], ...] = (Exception,),
+    on_retry: Callable[[Exception, int, float], None] | None = None,
+    *,
+    reraise_on_final_attempt: Literal[False],
+) -> _RetryOptionalDecorator: ...
 
 
 def retry_async(
@@ -16,7 +50,7 @@ def retry_async(
     exceptions: Type[Exception] | tuple[Type[Exception], ...] = (Exception,),
     on_retry: Callable[[Exception, int, float], None] | None = None,
     reraise_on_final_attempt: bool = True,
-):
+) -> _RetryDecorator | _RetryOptionalDecorator:
     """
     Async retry decorator with exponential backoff and jitter.
 
@@ -32,11 +66,11 @@ def retry_async(
     if isinstance(exceptions, type):
         exceptions = (exceptions,)
 
-    def decorator(func: Callable) -> Callable:
+    def decorator[**P, R](func: Callable[P, Awaitable[R]]) -> Callable[P, Awaitable[R | None]]:
         func_name = getattr(func, "__name__", repr(func))
 
         @functools.wraps(func)
-        async def wrapper(*args, **kwargs) -> Any:
+        async def wrapper(*args: P.args, **kwargs: P.kwargs) -> R | None:
             last_exception = None
             current_delay = delay
 

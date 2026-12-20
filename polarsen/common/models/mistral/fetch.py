@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 import niquests
 
@@ -47,7 +47,7 @@ def _check_resp(resp: niquests.Response) -> dict:
 async def fetch_completion(
     session: niquests.AsyncSession,
     request: ChatCompletionRequestTypedDict,
-) -> tuple[Any, UsageToken, ChatCompletionRequestTypedDict]:
+) -> tuple[str, UsageToken, ChatCompletionRequestTypedDict]:
     response = await session.post(
         "https://api.mistral.ai/v1/chat/completions",
         json=request,

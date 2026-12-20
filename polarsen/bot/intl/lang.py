@@ -6,12 +6,12 @@ from pathlib import Path
 
 __all__ = ("i18n", "I18n", "TranslateFn")
 
-from typing import Callable, Generator, Any
+from collections.abc import Callable, Generator
 
 _cur_dir = Path(os.path.dirname(__file__))
 LANG_FILE = _cur_dir / "lang.toml"
 
-TranslateFn = Callable[[str, *tuple[Any, ...]], str]
+TranslateFn = Callable[[str, *tuple[object, ...]], str]
 
 
 @dataclass

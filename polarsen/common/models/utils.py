@@ -1,7 +1,8 @@
 import asyncio
+from collections.abc import Awaitable, Callable
 import json
 from dataclasses import dataclass
-from typing import overload, Any, Callable, Type
+from typing import Literal, Protocol, Type, overload
 import functools
 import niquests
 import pydantic
@@ -42,9 +43,7 @@ class JsonResponseError(Exception):
     Custom exception for JSON response parsing errors.
     """
 
-    def __init__(
-        self, message: str, resp: str | None = None, result: Any | None = None, thinking_text: str | None = None
-    ):
+    def __init__(self, message: str, resp: str | None = None, result: object = None, thinking_text: str | None = None):
         super().__init__(message)
         self.message = message
         self.resp = resp
@@ -53,8 +52,8 @@ class JsonResponseError(Exception):
 
 
 def parse_json_response[T](
-    resp: Any, *, thinking_key: str | None = None, model: pydantic.TypeAdapter[T] | None = None
-) -> tuple[list[T] | T | dict | dict, str | None]:
+    resp: str, *, thinking_key: str | None = None, model: pydantic.TypeAdapter[T] | None = None
+) -> tuple[list[T] | T | dict | list[dict], str | None]:
     """
     Parse the JSON response from the AI model.
     """
@@ -115,6 +114,39 @@ def check_http_response(resp: niquests.Response) -> dict:
     return resp.json()
 
 
+class _RetryDecorator(Protocol):
+    def __call__[**P, R](self, func: Callable[P, Awaitable[R]]) -> Callable[P, Awaitable[R]]: ...
+
+
+class _RetryOptionalDecorator(Protocol):
+    def __call__[**P, R](self, func: Callable[P, Awaitable[R]]) -> Callable[P, Awaitable[R | None]]: ...
+
+
+@overload
+def retry_async(
+    max_attempts: int = 3,
+    delay: float = 1.0,
+    backoff_factor: float = 2.0,
+    jitter: bool = True,
+    exceptions: Type[Exception] | tuple[Type[Exception], ...] = (Exception,),
+    on_retry: Callable[[Exception, int, float], None] | None = None,
+    reraise_on_final_attempt: Literal[True] = True,
+) -> _RetryDecorator: ...
+
+
+@overload
+def retry_async(
+    max_attempts: int = 3,
+    delay: float = 1.0,
+    backoff_factor: float = 2.0,
+    jitter: bool = True,
+    exceptions: Type[Exception] | tuple[Type[Exception], ...] = (Exception,),
+    on_retry: Callable[[Exception, int, float], None] | None = None,
+    *,
+    reraise_on_final_attempt: Literal[False],
+) -> _RetryOptionalDecorator: ...
+
+
 def retry_async(
     max_attempts: int = 3,
     delay: float = 1.0,
@@ -123,7 +155,7 @@ def retry_async(
     exceptions: Type[Exception] | tuple[Type[Exception], ...] = (Exception,),
     on_retry: Callable[[Exception, int, float], None] | None = None,
     reraise_on_final_attempt: bool = True,
-):
+) -> _RetryDecorator | _RetryOptionalDecorator:
     """
     Async retry decorator with exponential backoff and jitter.
 
@@ -139,11 +171,11 @@ def retry_async(
     if isinstance(exceptions, type):
         exceptions = (exceptions,)
 
-    def decorator(func: Callable) -> Callable:
+    def decorator[**P, R](func: Callable[P, Awaitable[R]]) -> Callable[P, Awaitable[R | None]]:
         func_name = getattr(func, "__name__", repr(func))
 
         @functools.wraps(func)
-        async def wrapper(*args, **kwargs) -> Any:
+        async def wrapper(*args: P.args, **kwargs: P.kwargs) -> R | None:
             last_exception = None
             current_delay = delay
 
