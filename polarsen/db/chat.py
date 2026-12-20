@@ -17,7 +17,25 @@ __all__ = (
     "CHAT_SOURCE_MAPPING",
     "DbChat",
     "ChatUpload",
+    "check_access_to_chat",
 )
+
+
+async def check_access_to_chat(conn: asyncpg.Connection, chat_id: int, user_id: int) -> bool:
+    """Check if the user is a member or creator of the chat."""
+    result = await conn.fetchval(
+        """
+        SELECT EXISTS (
+            SELECT 1 FROM general.user_chats WHERE user_id = $1 AND chat_id = $2
+            UNION ALL
+            SELECT 1 FROM general.chats WHERE id = $2 AND created_by = $1
+        )
+        """,
+        user_id,
+        chat_id,
+    )
+    return result is True
+
 
 CHAT_SOURCE_MAPPING = {
     "telegram": 0,
@@ -312,6 +330,18 @@ class TelegramGroup:
             return chat_id
         logs.info(f"Saving {len(chat_users)} chat users")
         await DBChatUser.bulk_save(conn, list(chat_users.values()))
+        # Link registered users whose telegram_id matches an imported chat participant
+        await conn.execute(
+            """
+            INSERT INTO general.user_chats (user_id, chat_id, chat_user_id)
+            SELECT u.id, cu.chat_id, cu.id
+            FROM general.chat_users cu
+                     JOIN general.users u ON u.telegram_id = cu.internal_code
+            WHERE cu.chat_id = $1
+            ON CONFLICT (user_id, chat_id) DO NOTHING
+            """,
+            chat_id,
+        )
         db_users = await DBChatUser.get_ids(conn, [x.internal_code for x in chat_users.values()])
         chat_user_ids = {m.internal_code: db_users[m.internal_code] for m in chat_users.values()}
         # Chat messages
