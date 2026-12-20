@@ -1,4 +1,5 @@
 import json
+import re
 from http import HTTPStatus
 from typing import LiteralString, cast
 
@@ -11,6 +12,50 @@ from ..utils import generate_large_file
 
 FILE_1MB = generate_large_file(1 * 1024 * 1024)
 FILE_6MB = generate_large_file(6 * 1024 * 1024)
+
+
+PUBLIC_ROUTES = {"/version", "/health"}
+
+
+def _internal_routes():
+    from polarsen.api.main import app
+
+    routes = [
+        pytest.param(method.upper(), re.sub(r"{\w+}", "1", path), id=f"{method.upper()} {path}")
+        for path, ops in sorted(app.openapi()["paths"].items())
+        if path not in PUBLIC_ROUTES
+        for method in sorted(ops)
+    ]
+    if not routes:
+        raise RuntimeError("No internal routes discovered from OpenAPI schema")
+    return routes
+
+
+class TestAuth:
+    @pytest.mark.parametrize("method,path", _internal_routes())
+    def test_rejects_missing_token(self, anon_client, method, path):
+        resp = anon_client.request(method, path)
+        assert resp.status_code == HTTPStatus.UNAUTHORIZED
+
+    @pytest.mark.parametrize(
+        "headers,expected",
+        [
+            pytest.param({"Authorization": "Bearer wrong-token"}, HTTPStatus.UNAUTHORIZED, id="wrong-token"),
+            pytest.param({"Authorization": "Basic dXNlcjpwYXNz"}, HTTPStatus.UNAUTHORIZED, id="wrong-scheme"),
+            pytest.param({}, HTTPStatus.OK, id="valid-token"),
+        ],
+    )
+    def test_token(self, client, headers, expected):
+        assert client.get("/models", headers=headers).status_code == expected
+
+    def test_reports_missing_server_token(self, anon_client, monkeypatch):
+        monkeypatch.delenv("INTERNAL_API_TOKEN")
+        resp = anon_client.get("/models", headers={"Authorization": "Bearer anything"})
+        assert resp.status_code == HTTPStatus.INTERNAL_SERVER_ERROR
+
+    @pytest.mark.parametrize("path", [pytest.param(p, id=p) for p in sorted(PUBLIC_ROUTES)])
+    def test_public_routes_need_no_token(self, anon_client, path):
+        assert anon_client.get(path).status_code == HTTPStatus.OK
 
 
 class TestUpload:
