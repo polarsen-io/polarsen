@@ -6,7 +6,7 @@ from tracktolib.pg_sync import fetch_one, insert_many
 
 from tests.data.db import gen_chat, gen_chat_user, gen_telegram_group, gen_user, load_chat_types
 from tests.data.utils import Fake
-from ..utils import generate_large_file
+from tests.utils import generate_large_file
 
 
 @pytest.fixture
@@ -72,39 +72,41 @@ def _upload(client, user_id: int, content: bytes, chat_id: int | None = None, de
     )
 
 
-def test_ask_rejects_user_without_chat_access(client, chat_access, fake_chat_session):
-    _, other, chat = chat_access
+@pytest.mark.parametrize(
+    "is_owner,expected_status,expected_body",
+    [
+        pytest.param(False, HTTPStatus.FORBIDDEN, {"error_code": "forbidden"}, id="non-member-rejected"),
+        pytest.param(True, HTTPStatus.OK, {"response": "Test answer"}, id="owner-allowed"),
+    ],
+)
+def test_ask_chat_access(client, chat_access, fake_chat_session, is_owner, expected_status, expected_body):
+    owner, other, chat = chat_access
+    user = owner if is_owner else other
 
-    resp = _ask(client, chat["id"], other["id"])
+    resp = _ask(client, chat["id"], user["id"])
 
-    assert resp.status_code == HTTPStatus.FORBIDDEN
-    assert resp.json()["error_code"] == "forbidden"
-
-
-def test_ask_allows_chat_owner(client, chat_access, fake_chat_session):
-    owner, _, chat = chat_access
-
-    resp = _ask(client, chat["id"], owner["id"])
-
-    assert resp.status_code == HTTPStatus.OK, resp.text
-    assert resp.json()["response"] == "Test answer"
-
-
-def test_upload_rejects_user_without_chat_access(client, chat_access):
-    _, other, chat = chat_access
-
-    resp = _upload(client, other["id"], generate_large_file(1024), chat_id=chat["id"])
-
-    assert resp.status_code == HTTPStatus.FORBIDDEN
-    assert resp.json()["error_code"] == "forbidden"
+    assert resp.status_code == expected_status, resp.text
+    body = resp.json()
+    for key, value in expected_body.items():
+        assert body[key] == value
 
 
-def test_upload_allows_chat_owner(client, chat_access):
-    owner, _, chat = chat_access
+@pytest.mark.parametrize(
+    "is_owner,expected_status,expected_error_code",
+    [
+        pytest.param(False, HTTPStatus.FORBIDDEN, "forbidden", id="non-member-rejected"),
+        pytest.param(True, HTTPStatus.OK, None, id="owner-allowed"),
+    ],
+)
+def test_upload_chat_access(client, chat_access, is_owner, expected_status, expected_error_code):
+    owner, other, chat = chat_access
+    user = owner if is_owner else other
 
-    resp = _upload(client, owner["id"], generate_large_file(1024), chat_id=chat["id"])
+    resp = _upload(client, user["id"], generate_large_file(1024), chat_id=chat["id"])
 
-    assert resp.status_code == HTTPStatus.OK, resp.text
+    assert resp.status_code == expected_status, resp.text
+    if expected_error_code is not None:
+        assert resp.json()["error_code"] == expected_error_code
 
 
 def test_upload_rejects_export_targeting_existing_chat_without_access(client, chat_access, engine):

@@ -89,6 +89,7 @@ def test_process_uploads_serializes_concurrent_new_chat(engine, minio_client: Mi
         return group
 
     owner_group = group_for("owner")
+    owner["telegram_id"] = str(owner_group["messages"][0]["from_id"])
     other_group = group_for("other")
     owner_content = json.dumps(owner_group).encode()
     other_content = json.dumps(other_group).encode()
@@ -171,3 +172,6 @@ def test_process_uploads_serializes_concurrent_new_chat(engine, minio_client: Mi
     assert by_user[owner["id"]]["processed_at"] is not None
     assert by_user[other["id"]]["chat_id"] == chat_id
     assert by_user[other["id"]]["processed_at"] is not None
+    # First import links registered participants in general.user_chats immediately
+    user_chats = fetch_all(engine, "SELECT user_id FROM general.user_chats WHERE chat_id = %s", chat_id)
+    assert {row["user_id"] for row in user_chats} == {owner["id"]}
