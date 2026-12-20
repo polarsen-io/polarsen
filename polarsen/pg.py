@@ -1,6 +1,6 @@
 import json
 from contextlib import asynccontextmanager
-from typing import AsyncIterator
+from collections.abc import AsyncGenerator
 
 import asyncpg
 
@@ -14,7 +14,7 @@ async def init_connection(conn: asyncpg.Connection):
 
 
 @asynccontextmanager
-async def get_conn(pg_url: str, *, timeout: int = 5, no_init: bool = False) -> AsyncIterator[asyncpg.Connection]:
+async def get_conn(pg_url: str, *, timeout: int = 5, no_init: bool = False) -> AsyncGenerator[asyncpg.Connection]:
     conn = await asyncpg.connect(pg_url, timeout=timeout)
     if not no_init:
         await init_connection(conn)
@@ -25,6 +25,6 @@ async def get_conn(pg_url: str, *, timeout: int = 5, no_init: bool = False) -> A
 
 
 @asynccontextmanager
-async def get_pool(pg_url: str) -> AsyncIterator[asyncpg.pool.Pool]:
+async def get_pool(pg_url: str) -> AsyncGenerator[asyncpg.pool.Pool]:
     async with asyncpg.create_pool(pg_url, init=init_connection) as pool:
         yield pool

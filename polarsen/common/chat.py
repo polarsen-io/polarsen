@@ -3,6 +3,7 @@ from __future__ import annotations
 import contextlib
 import datetime as dt
 import json
+import re
 import textwrap
 from dataclasses import dataclass, field
 from typing import Sequence, TYPE_CHECKING
@@ -11,7 +12,7 @@ import asyncpg
 import niquests
 
 if TYPE_CHECKING:
-    import mistralai.models as mistral_models
+    import mistralai.client.models as mistral_models
     from google.genai import types as genai_types
     from openai.types import chat as openai_types
 
@@ -34,6 +35,18 @@ The current date of the question is provided in the [DATE][/DATE] tags.
 """)
 
 
+_DELIMITER_RE = re.compile(r"\[(/?)(context|question|user|date|system)\]", re.IGNORECASE)
+
+
+def neutralize_delimiters(text: str) -> str:
+    """Escape brackets around prompt delimiters so untrusted text cannot open or close a block."""
+
+    def _escape(match: re.Match[str]) -> str:
+        return f"&#91;{match.group(1)}{match.group(2)}&#93;"
+
+    return _DELIMITER_RE.sub(_escape, text)
+
+
 def fmt_summaries(results: list[CloseEmbedding]) -> list[dict]:
     return [
         {
@@ -46,11 +59,11 @@ def fmt_summaries(results: list[CloseEmbedding]) -> list[dict]:
 
 
 def fmt_context_message(context: list[dict], user: str) -> str:
-    _cur_date = dt.datetime.now().date().isoformat()
+    context_json = neutralize_delimiters(json.dumps(context))
     message = f"""
-    [CONTEXT]{json.dumps(context)}[/CONTEXT]
+    [CONTEXT]{context_json}[/CONTEXT]
     [DATE]{dt.datetime.now().date().isoformat()}[/DATE]
-    [USER]{user}[/USER]
+    [USER]{neutralize_delimiters(user)}[/USER]
     """
     return textwrap.dedent(message).strip()
 
@@ -154,7 +167,7 @@ class MistralChatSession(ChatSession):
         self.messages += messages
         request = mistral_models.ChatCompletionRequestTypedDict(messages=self.messages, model=self.model_name)
         resp, token, _ = await mistral.fetch_completion(session, request)
-        self.messages.append(mistral_models.AssistantMessageTypedDict(content=resp))
+        self.messages.append(mistral_models.AssistantMessageTypedDict(role="assistant", content=resp))
         self.set_token(token)
         return resp
 
