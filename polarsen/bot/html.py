@@ -3,14 +3,9 @@ import re
 
 __all__ = ("escape_html", "sanitize_html")
 
-# Tags the bot is willing to let through when the text comes from a model.
-# Keep this list small: everything else is rendered as literal text.
 _ALLOWED_TAGS = frozenset({"b", "strong", "i", "em", "u", "s", "code", "pre", "blockquote"})
-_TAG_RE = re.compile(r"</?([a-z]+)>")
-
-# Entities the model may already have escaped. They pass through untouched so
-# text such as "<b>Tom &amp; Jerry</b>" keeps rendering as "Tom & Jerry".
-_ENTITY_RE = re.compile(r"&(?:amp|lt|gt|quot|#[0-9]+|#[xX][0-9a-fA-F]+);")
+_ALLOWED_TAG_RE = re.compile(r"</?(" + "|".join(sorted(_ALLOWED_TAGS)) + r")>")
+_ENTITY_RE = re.compile(r"&(?:amp|lt|gt|quot|#([0-9]+)|#[xX]([0-9a-fA-F]+));")
 
 
 def escape_html(value: object) -> str:
@@ -19,13 +14,7 @@ def escape_html(value: object) -> str:
 
 
 def sanitize_html(text: str) -> str:
-    """Escape all HTML except properly balanced tags from a small allowlist.
-
-    Model answers may contain intentional formatting such as <b> or <i>. Every
-    other tag, including an unclosed allowed tag, is escaped so attacker
-    controlled text is shown literally. Valid entities are kept as they are so
-    already-escaped text is not escaped twice.
-    """
+    """Escape all HTML except balanced tags from a small allowlist and valid HTML entities."""
     tokens = _tokenize(text)
     matched = _matching_tag_indexes(tokens)
     return "".join(
@@ -33,11 +22,22 @@ def sanitize_html(text: str) -> str:
     )
 
 
+def _is_valid_entity(match: re.Match[str]) -> bool:
+    dec, hex_val = match.group(1), match.group(2)
+    if dec is None and hex_val is None:
+        return True
+    codepoint = int(dec, 10) if dec is not None else int(hex_val, 16)
+    # Telegram rejects null, out-of-range codepoints, and UTF-16 surrogates.
+    return 0 < codepoint <= 0x10FFFF and not (0xD800 <= codepoint <= 0xDFFF)
+
+
 def _escape_text(text: str) -> str:
-    """Escape text, leaving valid HTML entities and their ampersands intact."""
+    """Escape text, leaving valid HTML entities intact."""
     parts: list[str] = []
     position = 0
     for match in _ENTITY_RE.finditer(text):
+        if not _is_valid_entity(match):
+            continue
         parts.append(escape_html(text[position : match.start()]))
         parts.append(match.group(0))
         position = match.end()
@@ -48,21 +48,13 @@ def _escape_text(text: str) -> str:
 def _tokenize(text: str) -> list[tuple[bool, str]]:
     tokens: list[tuple[bool, str]] = []
     position = 0
-    while position < len(text):
-        start = text.find("<", position)
-        if start == -1:
-            tokens.append((False, text[position:]))
-            break
-        if start > position:
-            tokens.append((False, text[position:start]))
-        end = text.find(">", start + 1)
-        if end == -1:
-            tokens.append((False, text[start:]))
-            break
-        token = text[start : end + 1]
-        match = _TAG_RE.fullmatch(token)
-        tokens.append((match is not None and match.group(1) in _ALLOWED_TAGS, token))
-        position = end + 1
+    for match in _ALLOWED_TAG_RE.finditer(text):
+        if match.start() > position:
+            tokens.append((False, text[position : match.start()]))
+        tokens.append((True, match.group(0)))
+        position = match.end()
+    if position < len(text):
+        tokens.append((False, text[position:]))
     return tokens
 
 

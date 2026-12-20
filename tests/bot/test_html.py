@@ -32,6 +32,8 @@ def _t(key: str, *args, **kwargs) -> str:
         pytest.param("<b>Tom &amp; Jerry</b>", "<b>Tom &amp; Jerry</b>", id="valid-entity"),
         pytest.param("&lt;script&gt;", "&lt;script&gt;", id="already-escaped-entity"),
         pytest.param("&#123; and &#x1F;", "&#123; and &#x1F;", id="numeric-entities"),
+        pytest.param("&#57311; &#0; &#x110000;", "&amp;#57311; &amp;#0; &amp;#x110000;", id="invalid-codepoints"),
+        pytest.param("<b>1 < 2</b>", "<b>1 &lt; 2</b>", id="less-than-inside-allowed-tag"),
         pytest.param("Tom & Jerry &nbsp;", "Tom &amp; Jerry &amp;nbsp;", id="raw-amp-and-unknown-entity"),
     ],
 )
