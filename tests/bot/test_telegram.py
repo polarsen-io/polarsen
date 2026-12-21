@@ -401,8 +401,7 @@ def test_download_telegram_file_safety(outcome, match: str):
     assert session.calls[0][3] is False
 
 
-def test_transport_log_filter_redacts_token(caplog):
-    logger = logging.getLogger("urllib3._async.connectionpool")
-    with caplog.at_level(logging.WARNING, logger="urllib3._async.connectionpool"):
-        logger.warning("Retrying after error: %s", f"/bot{_TOKEN}/getUpdates")
-    assert caplog.messages == ["Retrying after error: /bot<redacted>/getUpdates"]
+def test_client_repr_and_urllib3_level_hide_token():
+    client = TelegramClient(_TOKEN, session=_FakeSession([]))
+    assert _TOKEN not in repr(client)
+    assert logging.getLogger("urllib3._async.connectionpool").getEffectiveLevel() >= logging.ERROR

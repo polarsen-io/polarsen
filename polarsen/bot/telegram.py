@@ -3,6 +3,7 @@ import contextlib
 import logging
 import re
 from collections.abc import Awaitable, Callable, Sequence
+from dataclasses import dataclass, field
 from typing import Protocol, overload
 from urllib.parse import quote
 
@@ -36,19 +37,6 @@ __all__ = (
 TELEGRAM_API_BASE = "https://api.telegram.org"
 _BOT_TOKEN_RE = re.compile(r"bot\d+(?::|%3[Aa])[A-Za-z0-9_-]+")
 _MAX_INLINE_RETRY_AFTER = 10
-_TRANSPORT_LOGGERS = (
-    "urllib3",
-    "urllib3._async.connection",
-    "urllib3._async.connectionpool",
-    "urllib3._async.poolmanager",
-    "urllib3.connection",
-    "urllib3.connectionpool",
-    "urllib3.http2.connection",
-    "urllib3.poolmanager",
-    "urllib3.response",
-    "urllib3.util.retry",
-    "niquests",
-)
 
 type ReplyMarkup = dict[str, object]
 
@@ -82,29 +70,7 @@ def redact_telegram_token(text: str, token: str | None = None) -> str:
     return cleaned
 
 
-class _TelegramTokenLogFilter(logging.Filter):
-    """Scrub Telegram bot tokens from HTTP transport log records before emission."""
-
-    def filter(self, record: logging.LogRecord) -> bool:
-        message = record.getMessage()
-        redacted = redact_telegram_token(message)
-        if redacted != message:
-            record.msg = redacted
-            record.args = None
-        return True
-
-
-_LOG_FILTER = _TelegramTokenLogFilter()
-
-
-def _install_transport_log_filter() -> None:
-    for name in _TRANSPORT_LOGGERS:
-        logger = logging.getLogger(name)
-        if not any(isinstance(f, _TelegramTokenLogFilter) for f in logger.filters):
-            logger.addFilter(_LOG_FILTER)
-
-
-_install_transport_log_filter()
+logging.getLogger("urllib3").setLevel(logging.ERROR)  # prevent retry warnings leaking bot<token> paths
 
 
 class TgUser(msgspec.Struct):
@@ -248,32 +214,29 @@ async def _wait_or_stop(shutdown_event: asyncio.Event, delay: float) -> bool:
         return False
 
 
+@dataclass
 class TelegramClient:
     """Minimal async Telegram Bot API client built on niquests and msgspec."""
 
-    def __init__(
-        self,
-        token: str,
-        *,
-        api_base: str = TELEGRAM_API_BASE,
-        timeout: float = 15.0,
-        session: _HttpSession | None = None,
-    ) -> None:
-        if not token or any(ch.isspace() or ch in "/?#" for ch in token):
+    token: str = field(repr=False)
+    api_base: str = field(default=TELEGRAM_API_BASE, kw_only=True)
+    timeout: float = field(default=15.0, kw_only=True)
+    session: _HttpSession | None = field(default=None, kw_only=True, repr=False)
+    _base_url: str = field(init=False, repr=False)
+    _owned_session: AsyncSession | None = field(default=None, init=False, repr=False)
+
+    def __post_init__(self) -> None:
+        if not self.token or any(ch.isspace() or ch in "/?#" for ch in self.token):
             raise ValueError("Invalid Telegram bot token")
-        _install_transport_log_filter()
-        self._token = token
-        self._api_base = api_base.rstrip("/")
-        self._base_url = f"{self._api_base}/bot{token}/"
-        self._timeout = timeout
-        self._external_session = session
-        self._owned_session: AsyncSession | None = None
-        if session is not None:
-            session.max_redirects = 0
+        logging.getLogger("urllib3").setLevel(logging.ERROR)
+        self.api_base = self.api_base.rstrip("/")
+        self._base_url = f"{self.api_base}/bot{self.token}/"
+        if self.session is not None:
+            self.session.max_redirects = 0
 
     async def __aenter__(self) -> "TelegramClient":
-        if self._external_session is None:
-            session = AsyncSession(timeout=self._timeout)
+        if self.session is None:
+            session = AsyncSession(timeout=self.timeout)
             session.max_redirects = 0
             await session.__aenter__()
             self._owned_session = session
@@ -286,7 +249,7 @@ class TelegramClient:
             await session.__aexit__(None, None, None)
 
     def _get_session(self) -> _HttpSession | AsyncSession:
-        session = self._external_session if self._external_session is not None else self._owned_session
+        session = self.session if self.session is not None else self._owned_session
         if session is None:
             raise RuntimeError("TelegramClient must be used inside an async with block")
         return session
@@ -324,14 +287,14 @@ class TelegramClient:
     ) -> T | None:
         session = self._get_session()
         url = f"{self._base_url}{method}"
-        req_timeout = self._timeout if timeout is None else timeout
+        req_timeout = self.timeout if timeout is None else timeout
 
         for attempt in range(2):
             try:
                 resp = await session.post(url, json=payload, timeout=req_timeout, allow_redirects=False)
             except niquests.RequestException as exc:
                 raise TelegramError(
-                    redact_telegram_token(f"Telegram {method} request failed: {exc}", self._token)
+                    redact_telegram_token(f"Telegram {method} request failed: {exc}", self.token)
                 ) from None
 
             if resp.status_code is not None and 300 <= resp.status_code < 400:
@@ -362,7 +325,7 @@ class TelegramClient:
                     ) from None
 
             code = envelope.error_code or resp.status_code
-            desc = redact_telegram_token(envelope.description or f"HTTP {code}", self._token)
+            desc = redact_telegram_token(envelope.description or f"HTTP {code}", self.token)
             if code == 429:
                 raw_retry = envelope.parameters.retry_after if envelope.parameters else None
                 retry_after = max(1, raw_retry if raw_retry is not None else 1)
@@ -479,7 +442,7 @@ class TelegramClient:
         cleaned = file_path.lstrip("/")
         if not cleaned or ".." in cleaned.split("/"):
             raise ValueError("Invalid Telegram file_path")
-        return f"{self._api_base}/file/bot{self._token}/{quote(cleaned, safe='/')}"
+        return f"{self.api_base}/file/bot{self.token}/{quote(cleaned, safe='/')}"
 
     async def poll(
         self,
