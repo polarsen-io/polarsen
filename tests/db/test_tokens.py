@@ -136,8 +136,13 @@ def test_token_dependencies_and_chat_allowlist(engine, aengine, loop):
     engine.commit()
 
     async def _run():
+        # Include foreign_chat in allowed_chat_ids so ownership check is actually exercised
         created = await create_user_token(
-            aengine, user_id=owner["id"], name="scoped", scopes=("read",), allowed_chat_ids=(allowed_chat["id"],)
+            aengine,
+            user_id=owner["id"],
+            name="scoped",
+            scopes=("read",),
+            allowed_chat_ids=(allowed_chat["id"], foreign_chat["id"]),
         )
         assert created.token not in repr(created)
 

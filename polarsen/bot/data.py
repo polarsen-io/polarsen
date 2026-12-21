@@ -90,6 +90,7 @@ class User:
         logs.debug(f"Saving user {self.telegram_id!r}")
         _user = await self.fetch_save_user(self.data)
         self.id = _user["id"]
+        self.api_keys = {k: v for k, v in (_user.get("api_keys") or {}).items() if is_valid_source(k)}
 
     async def save_api_key(self, source: AISource, api_key: str) -> None:
         """Persist a single provider API key immediately via the dedicated key endpoint."""
