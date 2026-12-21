@@ -5,6 +5,7 @@ import pytest
 from tracktolib.pg_sync import fetch_one, insert_many
 
 from polarsen.db.tokens import TOKEN_PREFIX, UserToken
+from tests.conftest import PG_URL
 from tests.data.db import gen_user
 
 
@@ -115,7 +116,7 @@ def test_token_dependencies_and_chat_allowlist(engine, aengine, loop):
     """Dependency guards enforce 401/403 on auth/scopes and combine chat allowlist with archive ownership."""
     from fastapi import HTTPException
     from fastapi.security import HTTPAuthorizationCredentials
-    from polarsen.api.dependencies import check_token_chat_access, require_scope, require_user_token
+    from polarsen.api.dependencies import check_token_chat_access, connect_pg, require_scope, require_user_token
     from tests.data.db import gen_chat
 
     owner = gen_user(telegram_id="user-dep-owner")
@@ -139,20 +140,21 @@ def test_token_dependencies_and_chat_allowlist(engine, aengine, loop):
         )
         assert created.token not in repr(created)
 
-        with pytest.raises(HTTPException) as exc_missing:
-            await require_user_token(credentials=None, conn=aengine)
-        assert exc_missing.value.status_code == 401
+        async with connect_pg(PG_URL):
+            with pytest.raises(HTTPException) as exc_missing:
+                await require_user_token(credentials=None)
+            assert exc_missing.value.status_code == 401
 
-        auth = await require_user_token(
-            credentials=HTTPAuthorizationCredentials(scheme="Bearer", credentials=created.token), conn=aengine
-        )
-        assert (await require_scope("read")(auth)).user_id == owner["id"]
-        with pytest.raises(HTTPException) as exc_scope:
-            await require_scope("upload")(auth)
-        assert exc_scope.value.status_code == 403
+            auth = await require_user_token(
+                credentials=HTTPAuthorizationCredentials(scheme="Bearer", credentials=created.token)
+            )
+            assert (await require_scope("read")(auth)).user_id == owner["id"]
+            with pytest.raises(HTTPException) as exc_scope:
+                await require_scope("upload")(auth)
+            assert exc_scope.value.status_code == 403
 
-        assert await check_token_chat_access(aengine, auth, allowed_chat["id"]) is True
-        assert await check_token_chat_access(aengine, auth, denied_owned_chat["id"]) is False
-        assert await check_token_chat_access(aengine, auth, foreign_chat["id"]) is False
+            assert await check_token_chat_access(aengine, auth, allowed_chat["id"]) is True
+            assert await check_token_chat_access(aengine, auth, denied_owned_chat["id"]) is False
+            assert await check_token_chat_access(aengine, auth, foreign_chat["id"]) is False
 
     loop.run_until_complete(_run())

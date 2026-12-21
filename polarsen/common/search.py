@@ -71,6 +71,63 @@ class CloseEmbedding(TypedDict):
     messages: list[ChatMessage]
 
 
+class ScopedCloseEmbedding(CloseEmbedding):
+    chat_id: int
+    chat_name: str
+
+
+_SEARCH_USER_EMBEDDINGS_QUERY = """
+WITH top_groups AS (
+    SELECT g.chat_id,
+           c.name                   AS chat_name,
+           e.group_id,
+           g.summary,
+           g.title,
+           (e.embedding <=> $1)     AS distance,
+           (g.meta ->> 'day')::date AS day
+    FROM ai.mistral_group_embeddings e
+             JOIN ai.message_groups g ON g.id = e.group_id
+             JOIN general.chats c ON c.id = g.chat_id
+    WHERE c.created_by = $3
+      AND NOT c.quarantined
+      AND ($4::bigint[] IS NULL OR c.id = ANY($4))
+      AND ($5::bigint IS NULL OR c.id = $5)
+    ORDER BY (e.embedding <=> $1) ASC
+    LIMIT $2
+)
+SELECT tg.chat_id,
+       tg.chat_name,
+       tg.group_id,
+       tg.summary,
+       tg.title,
+       tg.distance,
+       tg.day,
+       _messages.messages
+FROM top_groups tg
+         LEFT JOIN LATERAL (
+    SELECT COALESCE(
+                   jsonb_agg(
+                           jsonb_build_object(
+                                   'id', cm.id,
+                                   'user', cu.username,
+                                   'message', cm.message,
+                                   'sent_at', (cm.sent_at AT TIME ZONE 'UTC')::text,
+                                   'reply_to_id', cm.reply_to_id
+                           ) ORDER BY cm.sent_at, cm.id
+                   ),
+                   '[]'::jsonb
+           ) AS messages
+    FROM ai.message_group_chats mgc
+             JOIN general.chat_messages cm
+                  ON cm.id = mgc.msg_id AND cm.chat_id = tg.chat_id
+             LEFT JOIN general.chat_users cu ON cu.id = cm.chat_user_id
+    WHERE mgc.group_id = tg.group_id
+      AND mgc.chat_id = tg.chat_id
+    ) _messages ON TRUE
+ORDER BY tg.distance ASC
+"""
+
+
 async def search_close_messages(
     conn: asyncpg.Connection,
     chat_id: int,
@@ -84,3 +141,28 @@ async def search_close_messages(
     embeddings, _ = await embeddings_fn(question, api_key=api_key)
     results = await conn.fetch(_SEARCH_EMBEDDINGS_QUERY, embeddings[0], limit, chat_id)
     return [msgspec.convert(dict(x), CloseEmbedding) for x in results]
+
+
+async def search_user_messages(
+    conn: asyncpg.Connection,
+    *,
+    user_id: int,
+    query: str,
+    allowed_chat_ids: list[int] | None = None,
+    chat_id: int | None = None,
+    model_name: str = "mistral",
+    limit: int = 5,
+    api_key: str | None = None,
+) -> list[ScopedCloseEmbedding]:
+    """Embed query once and return top-k message groups scoped in SQL to user_id and allowed chats."""
+    embeddings_fn = _EMBEDDINGS_FNS[model_name]
+    embeddings, _ = await embeddings_fn(query, api_key=api_key)
+    rows = await conn.fetch(
+        _SEARCH_USER_EMBEDDINGS_QUERY,
+        embeddings[0],
+        limit,
+        user_id,
+        allowed_chat_ids,
+        chat_id,
+    )
+    return [msgspec.convert(dict(row), ScopedCloseEmbedding) for row in rows]

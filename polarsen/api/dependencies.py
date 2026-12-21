@@ -15,6 +15,7 @@ from polarsen.logs import logs
 from polarsen.s3_utils import get_s3_client as _get_s3_client
 
 __all__ = (
+    "acquire_conn",
     "check_token_chat_access",
     "connect_pg",
     "get_client",
@@ -52,21 +53,28 @@ async def connect_pg(pg_url: str, timeout: int = 15):
         asyncpg.Connection: An active database connection.
     """
     global PG_POOL
+    previous_pool = PG_POOL
     pool = await asyncpg.create_pool(pg_url, timeout=timeout, init=init_connection)
     PG_POOL = pool
     try:
         yield pool
     finally:
+        PG_POOL = previous_pool
         await pool.close()
 
 
-async def get_conn():
-    """
-    Get a connection from the PostgreSQL connection pool.
-    """
+@asynccontextmanager
+async def acquire_conn():
+    """Acquire a pooled PostgreSQL connection for a short scoped block."""
     if PG_POOL is None:
         raise RuntimeError("Database connection pool is not initialized. Use connect_pg context manager first.")
     async with PG_POOL.acquire() as conn:
+        yield conn
+
+
+async def get_conn():
+    """Get a connection from the PostgreSQL connection pool for the lifetime of a request."""
+    async with acquire_conn() as conn:
         yield conn
 
 
@@ -104,7 +112,6 @@ async def require_internal_api_token(credentials: HTTPAuthorizationCredentials |
 
 async def require_user_token(
     credentials: HTTPAuthorizationCredentials | None = Depends(_bearer),
-    conn: asyncpg.Connection = Depends(get_conn),
 ) -> AuthenticatedToken:
     """Authenticate a user-scoped Bearer personal API token (pls_...)."""
     if credentials is None:
@@ -113,7 +120,8 @@ async def require_user_token(
             detail="Missing personal API token",
             headers={"WWW-Authenticate": "Bearer"},
         )
-    auth = await UserToken.verify(conn, credentials.credentials)
+    async with acquire_conn() as conn:
+        auth = await UserToken.verify(conn, credentials.credentials)
     if auth is None:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
