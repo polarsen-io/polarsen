@@ -162,3 +162,62 @@ def test_process_uploads_serializes_concurrent_new_chat(engine, minio_client: Mi
     assert {row["message"] for row in messages} == {f"owner message {i}" for i in range(3)}
     user_chats = fetch_all(engine, "SELECT user_id FROM general.user_chats WHERE chat_id = %s", chat_id)
     assert {row["user_id"] for row in user_chats} == {owner["id"]}
+
+
+@pytest.mark.parametrize(
+    "failure_mode,max_retries,passes,expected_errors",
+    [
+        pytest.param("missing-s3-object", 2, 3, 2, id="missing-s3-stops-at-cap"),
+        pytest.param("db-savepoint-rollback", 5, 1, 1, id="db-failure-rolls-back-savepoint"),
+    ],
+)
+def test_process_uploads_isolates_failures_and_caps_retries(
+    engine, minio_client: Minio, upload_bucket, loop, monkeypatch, failure_mode, max_retries, passes, expected_errors
+):
+    """Regression #24: failing uploads do not block siblings, roll back savepoints, and stop at retry cap."""
+    import niquests
+    from polarsen.cli.ingest import process_uploads
+    from polarsen.pg import get_conn
+    from polarsen.s3_utils import get_s3_client
+    from tests.conftest import PG_URL
+
+    telegram_id = load_chat_types(engine, as_dict=True)["telegram"]["id"]
+    user = gen_user()
+    good_group = gen_telegram_group()
+    bad = gen_chat_upload(user_id=user["id"], chat_type_id=telegram_id)
+    good = gen_chat_upload(user_id=user["id"], chat_type_id=telegram_id)
+    bad["created_at"] = dt.datetime(2024, 1, 1, 10, 0, 0, tzinfo=dt.timezone.utc)
+    good["created_at"] = dt.datetime(2024, 1, 1, 10, 0, 1, tzinfo=dt.timezone.utc)
+
+    with engine.cursor() as cur:
+        insert_many(cur, "general.users", [user])
+        insert_many(cur, "general.chat_uploads", [bad, good])
+    engine.commit()
+
+    _put_json(minio_client, upload_bucket, good["file_path"], good_group)
+    if failure_mode == "db-savepoint-rollback":
+        oversized = gen_telegram_group()
+        oversized_text = "x" * 10_001
+        oversized["messages"][0]["text"] = oversized_text
+        oversized["messages"][0]["text_entities"] = [{"type": "plain", "text": oversized_text}]
+        _put_json(minio_client, upload_bucket, bad["file_path"], oversized)
+
+    monkeypatch.setattr("polarsen.cli.ingest.env.MAX_INGESTION_RETRIES", max_retries)
+
+    async def _run_once():
+        async with get_conn(PG_URL) as conn, niquests.AsyncSession() as session:
+            with get_s3_client() as s3:
+                async with conn.transaction():
+                    return await process_uploads(session, conn, s3)
+
+    results = [loop.run_until_complete(_run_once()) for _ in range(passes)]
+    assert len(results[0]) == 1 and all(r == [] for r in results[1:])
+
+    uploads = {
+        r["id"]: r
+        for r in fetch_all(engine, "SELECT id, processed_at, error_count, error_at FROM general.chat_uploads")
+    }
+    assert uploads[good["id"]]["processed_at"] is not None and uploads[good["id"]]["error_count"] == 0
+    assert uploads[bad["id"]]["processed_at"] is None and uploads[bad["id"]]["error_count"] == expected_errors
+    assert len(fetch_all(engine, "SELECT id FROM general.chats")) == 1
+    assert len(fetch_all(engine, "SELECT id FROM general.chat_messages")) == 3
