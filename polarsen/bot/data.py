@@ -15,7 +15,11 @@ from .env import API_URI, api_headers
 from .intl import i18n
 from .telegram import TgUser, redact_telegram_token
 
-__all__ = ("User", "UserState", "ask_question", "give_feedback", "upload_chat")
+__all__ = ("MissingApiKeyError", "User", "UserState", "ask_question", "give_feedback", "upload_chat")
+
+
+class MissingApiKeyError(Exception):
+    """Raised when the server has no stored BYOK API key for the requested model provider."""
 
 
 class UserState(Enum):
@@ -183,10 +187,18 @@ def _decode_response[T](resp: niquests.Response, response_type: type[T]) -> T:
     return msgspec.json.decode(_check_response(resp), type=response_type)
 
 
-async def ask_question(chat_id: int, question: str, model: str, api_key: str, user_id: int) -> models.AskQuestion:
-    params = {"question": question, "model": model, "api_key": api_key, "user_id": str(user_id)}
+async def ask_question(chat_id: int, question: str, model: str, user_id: int) -> models.AskQuestion:
+    """Ask a question; the API resolves the user's live encrypted BYOK key server-side."""
+    params = {"question": question, "model": model, "user_id": str(user_id)}
     async with AsyncSession() as session:
         resp = await session.get(f"{API_URI}/chats/{chat_id}/ask", params=params, headers=api_headers())
+    if resp.status_code == HTTPStatus.BAD_REQUEST and resp.content:
+        try:
+            body = msgspec.json.decode(resp.content)
+        except msgspec.DecodeError:
+            body = None
+        if isinstance(body, dict) and body.get("error_code") == "missing_api_key":
+            raise MissingApiKeyError(str(body.get("reason") or "Missing API key"))
     return _decode_response(resp, models.AskQuestion)
 
 

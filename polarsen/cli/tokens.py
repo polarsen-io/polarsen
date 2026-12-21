@@ -71,8 +71,14 @@ async def list_tokens_cmd(
     if not records:
         print(f"No tokens found for user {user_id}.")
         return
+    now = dt.datetime.now(dt.UTC)
     for rec in records:
-        status = "revoked" if rec.revoked_at else "active"
+        if rec.revoked_at:
+            status = "revoked"
+        elif rec.expires_at is not None and rec.expires_at <= now:
+            status = "expired"
+        else:
+            status = "active"
         chats = ",".join(str(c) for c in rec.allowed_chat_ids) if rec.allowed_chat_ids else "*"
         exp = rec.expires_at.isoformat() if rec.expires_at else "never"
         last = rec.last_used_at.isoformat() if rec.last_used_at else "never"

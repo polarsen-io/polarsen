@@ -13,7 +13,7 @@ from tracktolib.utils import BytesBuffer
 
 from polarsen import env
 from polarsen.common.chat import ChatSession
-from polarsen.common.utils import AISource
+from polarsen.common.utils import AISource, get_source_from_model
 from polarsen.db import ChatUpload as ChatUploadDB
 from polarsen.db.crypto import get_fernet
 from polarsen.logs import logs
@@ -135,20 +135,32 @@ CHAT_TAG = "chat"
 @internal.get("/chats/{chat_id}/ask", tags=[CHAT_TAG])
 async def _ask_question(
     chat_id: int,
-    api_key: str,
     question: str,
     user_id: int,
     model: str,
+    api_key: str | None = None,
     conn=Depends(get_conn),
 ) -> AskQuestion:
-    """Ask a question regarding a chat."""
+    """Ask a question regarding a chat, resolving the user's live stored BYOK key when api_key is omitted."""
     if not await check_access_to_chat(conn, chat_id, user_id):
         raise APIException(
             status_code=status.HTTP_403_FORBIDDEN,
             reason=f"User {user_id} does not have access to chat {chat_id}",
             error_code=ErrorCode.forbidden,
         )
-    chat_sessions = ChatSession.get_session(model_name=model, api_key=api_key, rag_api_key=env.MISTRAL_API_KEY or "")
+    resolved_key = api_key.strip() if api_key is not None else None
+    if not resolved_key:
+        source = get_source_from_model(model)
+        resolved_key = await UserDB.get_decrypted_api_key(conn, user_id, source)
+        if not resolved_key:
+            raise APIException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                reason=f"No API key configured for {source}",
+                error_code=ErrorCode.missing_api_key,
+            )
+    chat_sessions = ChatSession.get_session(
+        model_name=model, api_key=resolved_key, rag_api_key=env.MISTRAL_API_KEY or ""
+    )
     chat_username = await UserDB.get_telegram_chat_username(conn, chat_id, user_id)
     resp, debug = await chat_sessions.ask_rag(
         conn=conn, chat_id=chat_id, question=question, user=chat_username, limit=3

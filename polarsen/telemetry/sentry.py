@@ -29,8 +29,20 @@ def _strip_query(url: str) -> str:
 
 
 def scrub_event(event: "Event", _hint: "Hint") -> "Event":
-    """Drop query strings and bodies: they carry API keys and user questions (e.g. /chats/{id}/ask)."""
+    """Drop query strings, bodies, and embedded secrets across request, messages, exceptions, and breadcrumbs."""
     event_map = cast(dict[str, object], event)
+    if isinstance(msg := event_map.get("message"), str):
+        event_map["message"] = _scrub_secrets(msg)
+    logentry = event_map.get("logentry")
+    if isinstance(logentry, dict):
+        for key in ("formatted", "message"):
+            if isinstance(logentry.get(key), str):
+                logentry[key] = _scrub_secrets(logentry[key])
+    exc_info = event_map.get("exception")
+    if isinstance(exc_info, dict):
+        for val in exc_info.get("values", []):
+            if isinstance(val, dict) and isinstance(val.get("value"), str):
+                val["value"] = _scrub_secrets(val["value"])
     request = event_map.get("request")
     if isinstance(request, dict):
         request.pop("query_string", None)

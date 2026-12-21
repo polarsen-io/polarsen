@@ -116,3 +116,45 @@ def test_create_user_token_validation(engine, aengine, loop, name, scopes, allow
         loop.run_until_complete(
             create_user_token(aengine, user_id=owner["id"], name=name, scopes=scopes, allowed_chat_ids=allowed_chat_ids)
         )
+
+
+def test_token_dependencies_and_chat_allowlist(engine, aengine, loop):
+    """Dependency guards enforce 401/403 on auth/scopes and combine chat allowlist with archive ownership."""
+    from fastapi import HTTPException
+    from fastapi.security import HTTPAuthorizationCredentials
+    from polarsen.api.dependencies import check_token_chat_access, require_scope, require_user_token
+    from tests.data.db import gen_chat
+
+    owner = gen_user(telegram_id="user-dep-owner")
+    other = gen_user(telegram_id="user-dep-other")
+    allowed_chat = gen_chat(created_by=owner["id"])
+    denied_owned_chat = gen_chat(created_by=owner["id"])
+    foreign_chat = gen_chat(created_by=other["id"])
+    with engine.cursor() as cur:
+        insert_many(cur, "general.users", [owner, other])
+        insert_many(cur, "general.chats", [allowed_chat, denied_owned_chat, foreign_chat])
+    engine.commit()
+
+    async def _run():
+        created = await create_user_token(
+            aengine, user_id=owner["id"], name="scoped", scopes=("read",), allowed_chat_ids=(allowed_chat["id"],)
+        )
+        assert created.token not in repr(created)
+
+        with pytest.raises(HTTPException) as exc_missing:
+            await require_user_token(credentials=None, conn=aengine)
+        assert exc_missing.value.status_code == 401
+
+        auth = await require_user_token(
+            credentials=HTTPAuthorizationCredentials(scheme="Bearer", credentials=created.token), conn=aengine
+        )
+        assert (await require_scope("read")(auth)).user_id == owner["id"]
+        with pytest.raises(HTTPException) as exc_scope:
+            await require_scope("upload")(auth)
+        assert exc_scope.value.status_code == 403
+
+        assert await check_token_chat_access(aengine, auth, allowed_chat["id"]) is True
+        assert await check_token_chat_access(aengine, auth, denied_owned_chat["id"]) is False
+        assert await check_token_chat_access(aengine, auth, foreign_chat["id"]) is False
+
+    loop.run_until_complete(_run())

@@ -7,7 +7,7 @@ from tracktolib.pg import insert_returning
 
 from polarsen.common.utils import AISource
 from polarsen.db.chat import check_access_to_chat as check_access_to_chat
-from polarsen.db.crypto import encrypt_api_keys, encrypt_secret
+from polarsen.db.crypto import decrypt_secret, encrypt_api_keys, encrypt_secret
 from polarsen.logs import logs
 
 
@@ -136,6 +136,19 @@ class User:
             source: isinstance(mapping.get(source), str) and bool(mapping[source].strip())
             for source in cast(tuple[AISource, ...], get_args(AISource))
         }
+
+    @staticmethod
+    async def get_decrypted_api_key(conn: asyncpg.Connection, user_id: int, source: AISource) -> str | None:
+        """Load and decrypt a user's current stored API key for source, or None when unset."""
+        raw = await conn.fetchval(
+            "SELECT NULLIF(BTRIM(api_keys ->> $2), '') FROM general.users WHERE id = $1",
+            user_id,
+            source,
+        )
+        if not isinstance(raw, str):
+            return None
+        decrypted = decrypt_secret(raw).strip()
+        return decrypted or None
 
 
 @dataclass

@@ -2,7 +2,7 @@ import datetime as dt
 import hashlib
 import secrets
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Literal, cast, get_args
 
 import asyncpg
@@ -51,7 +51,7 @@ class UserTokenRecord:
 @dataclass(frozen=True, slots=True)
 class CreatedUserToken:
     record: UserTokenRecord
-    token: str
+    token: str = field(repr=False)
 
 
 @dataclass(frozen=True, slots=True)
