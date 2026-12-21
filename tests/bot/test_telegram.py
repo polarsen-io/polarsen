@@ -153,7 +153,7 @@ def test_telegram_client_calls_and_errors(monkeypatch, outcomes, expectation, ex
     assert len(session.calls) == expected_calls
 
 
-def test_poll_offset_isolation_and_mid_batch_shutdown_ack():
+def test_poll_offset_isolation_and_cancelled_poll_shutdown_ack():
     shutdown = asyncio.Event()
     get_updates_calls: list[tuple[int | None, int]] = []
     handled: list[int] = []
@@ -162,13 +162,17 @@ def test_poll_offset_isolation_and_mid_batch_shutdown_ack():
         batch = [
             TgUpdate(update_id=10, message=TgMessage(message_id=1, chat=TgChat(id=1), date=1, text="boom")),
             TgUpdate(update_id=11, message=TgMessage(message_id=2, chat=TgChat(id=1), date=1, text="ok")),
-            TgUpdate(update_id=12, message=TgMessage(message_id=3, chat=TgChat(id=1), date=1, text="skipped")),
         ]
         client = TelegramClient(_TOKEN, session=_FakeSession([]))
 
         async def _fake_get_updates(*, offset=None, timeout=30, limit=None, allowed_updates=None) -> list[TgUpdate]:
             get_updates_calls.append((offset, timeout))
-            return batch if offset is None else []
+            if offset is None:
+                return batch
+            if timeout > 0:
+                shutdown.set()
+                await asyncio.sleep(60)
+            return []
 
         client.get_updates = _fake_get_updates  # type: ignore[method-assign]
 
@@ -176,21 +180,28 @@ def test_poll_offset_isolation_and_mid_batch_shutdown_ack():
             handled.append(update.update_id)
             if update.update_id == 10:
                 raise RuntimeError("poison update")
-            if update.update_id == 11:
-                shutdown.set()
 
         await asyncio.wait_for(client.poll(shutdown, _on_update), timeout=2.0)
 
     asyncio.run(_run())
     assert handled == [10, 11]
-    assert get_updates_calls == [(None, 30), (12, 0)]
+    assert get_updates_calls == [(None, 30), (12, 30), (12, 0)]
 
 
 @pytest.mark.parametrize(
     "update,expected_target",
     [
         pytest.param(
-            TgUpdate(update_id=1, message=TgMessage(message_id=1, chat=TgChat(id=1), date=1, text="/help")),
+            TgUpdate(
+                update_id=1,
+                message=TgMessage(
+                    message_id=1,
+                    chat=TgChat(id=1),
+                    date=1,
+                    text="/help",
+                    entities=[TgMessageEntity(type="bot_command", offset=0, length=5)],
+                ),
+            ),
             "help",
             id="command",
         ),
@@ -223,17 +234,26 @@ def test_poll_offset_isolation_and_mid_batch_shutdown_ack():
             id="command-for-other-bot-ignored",
         ),
         pytest.param(
-            TgUpdate(update_id=4, message=TgMessage(message_id=1, chat=TgChat(id=1), date=1, text="/unknown")),
+            TgUpdate(
+                update_id=4,
+                message=TgMessage(
+                    message_id=1,
+                    chat=TgChat(id=1),
+                    date=1,
+                    text="/unknown",
+                    entities=[TgMessageEntity(type="bot_command", offset=0, length=8)],
+                ),
+            ),
             None,
             id="unknown-command-ignored",
         ),
         pytest.param(
             TgUpdate(
                 update_id=5,
-                message=TgMessage(message_id=1, chat=TgChat(id=1), date=1, text="/help", entities=[]),
+                message=TgMessage(message_id=1, chat=TgChat(id=1), date=1, text="/help"),
             ),
             "message",
-            id="missing-bot-command-entity-falls-back-to-text",
+            id="missing-entities-falls-back-to-text",
         ),
         pytest.param(
             TgUpdate(update_id=6, message=TgMessage(message_id=1, chat=TgChat(id=1), date=1, text="hello")),
@@ -331,7 +351,9 @@ def test_callback_guards_and_rate_limit_error_handler(monkeypatch):
     asyncio.run(bot.handle_callback_queries(client, bad_fb))
     assert feedback_calls == []
 
-    # Inaccessible callback message (date=0) must not leave user stuck in AWAITING_API_KEY
+    # Inaccessible callback message (date=0) must clear prior AWAITING_API_KEY so next message isn't saved for new provider
+    user.state = UserState.AWAITING_API_KEY
+    user.selected_model = "gpt-4o"
     inaccessible_model = TgUpdate(
         update_id=2,
         callback_query=TgCallbackQuery(

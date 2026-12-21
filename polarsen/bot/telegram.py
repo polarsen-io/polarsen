@@ -491,11 +491,10 @@ class TelegramClient:
     ) -> None:
         """Long-poll getUpdates until shutdown_event is set."""
         offset: int | None = None
-        last_sent_offset: int | None = None
+        acked_offset: int | None = None
         backoff = 1.0
 
         while not shutdown_event.is_set():
-            last_sent_offset = offset
             poll_task = asyncio.create_task(
                 self.get_updates(offset=offset, timeout=timeout, allowed_updates=allowed_updates)
             )
@@ -534,6 +533,7 @@ class TelegramClient:
                 backoff = min(backoff * 2.0, 30.0)
                 continue
 
+            acked_offset = offset
             backoff = 1.0
             for update in updates:
                 if shutdown_event.is_set():
@@ -547,6 +547,6 @@ class TelegramClient:
                     else:
                         logs.exception(f"Unhandled error while processing update {update.update_id}", exc_info=exc)
 
-        if offset is not None and offset != last_sent_offset:
+        if offset is not None and offset != acked_offset:
             with contextlib.suppress(TelegramError):
                 await self.get_updates(offset=offset, timeout=0, limit=1, allowed_updates=allowed_updates)

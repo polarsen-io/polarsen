@@ -278,6 +278,7 @@ async def handle_callback_queries(client: TelegramClient, update: TgUpdate) -> N
     elif query.data.startswith(CallbackPrefix.model.value):
         model_name = query.data.removeprefix(CallbackPrefix.model.value)
         user.selected_model = model_name
+        user.state = UserState.NORMAL
         if _is_accessible_message(query.message):
             await client.edit_message_text(
                 query.message.chat.id,
@@ -435,20 +436,16 @@ _COMMAND_HANDLERS: dict[str, HandlerFn] = {
 
 
 def _parse_command(message: TgMessage, *, bot_username: str | None = None) -> tuple[bool, str | None]:
-    """Return (is_command, target_cmd) validating bot_command entity and @username targeting."""
+    """Return (is_command, target_cmd) validating the Telegram bot_command entity and @username."""
     text = message.text
-    if not text:
+    if not text or not message.entities:
         return False, None
 
-    if message.entities is not None:
-        cmd_entity = next((e for e in message.entities if e.type == "bot_command" and e.offset == 0), None)
-        if cmd_entity is None:
-            return False, None
-        raw = text[: cmd_entity.length]
-    else:
-        raw = text
+    cmd_entity = next((e for e in message.entities if e.type == "bot_command" and e.offset == 0), None)
+    if cmd_entity is None:
+        return False, None
 
-    match = _COMMAND_RE.match(raw)
+    match = _COMMAND_RE.match(text[: cmd_entity.length])
     if match is None:
         return False, None
 

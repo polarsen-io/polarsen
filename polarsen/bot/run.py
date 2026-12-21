@@ -4,7 +4,7 @@ from pathlib import Path
 from piou import CommandGroup, Option
 
 from polarsen.logs import logs
-from . import bot, telegram
+from . import bot, data, telegram, utils
 from .env import TELEGRAM_BOT_TOKEN
 from polarsen.env import get_internal_api_token
 
@@ -48,6 +48,8 @@ async def run_bot_command(
                 loop.call_soon_threadsafe(bot_event.set)
                 await bot_task
                 importlib.reload(telegram)
+                importlib.reload(data)
+                importlib.reload(utils)
                 importlib.reload(bot)
                 bot_event = asyncio.Event()
                 bot_task = asyncio.create_task(bot.run_bot(token, shutdown_event=bot_event))
