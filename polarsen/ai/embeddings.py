@@ -75,6 +75,7 @@ async def gen_groups_embeddings(
     *,
     api_key: str | None = None,
     timeout: float = 60,
+    failed_group_ids: list[int] | None = None,
 ):
     """Bulk generate embeddings for message groups and save them to the database."""
     if model_name != DEFAULT_EMBEDDING_MODEL:
@@ -85,19 +86,24 @@ async def gen_groups_embeddings(
     for user_id, user_groups in itertools.groupby(sorted_groups, key=lambda g: g["user_id"]):
         user_groups_list = list(user_groups)
         all_inputs = [_get_embed_input_from_group(group) for group in user_groups_list]
-        embeddings, tokens = await mistral.fetch_embeddings(
-            inputs=all_inputs, model_name=model_name, api_key=api_key, timeout=timeout
-        )
-        if len(user_groups_list) != len(embeddings):
-            raise ValueError(
-                f"Number of embeddings {len(embeddings)} does not match number of groups {len(user_groups_list)}"
+        try:
+            embeddings, tokens = await mistral.fetch_embeddings(
+                inputs=all_inputs, model_name=model_name, api_key=api_key, timeout=timeout
             )
-        embedding_records = [
-            MistralGroupEmbeddings(group_id=group["id"], embedding=embedding)
-            for group, embedding in zip(user_groups_list, embeddings)
-        ]
-        await MistralGroupEmbeddings.bulk_save(conn, embeddings=embedding_records)
-        await Requests.load("embedding", tokens, user_id=user_id).save(conn)
+            if len(user_groups_list) != len(embeddings):
+                raise ValueError(
+                    f"Number of embeddings {len(embeddings)} does not match number of groups {len(user_groups_list)}"
+                )
+            embedding_records = [
+                MistralGroupEmbeddings(group_id=group["id"], embedding=embedding)
+                for group, embedding in zip(user_groups_list, embeddings)
+            ]
+            await MistralGroupEmbeddings.bulk_save(conn, embeddings=embedding_records)
+            await Requests.load("embedding", tokens, user_id=user_id).save(conn)
+        except Exception:
+            if failed_group_ids is not None:
+                failed_group_ids.extend(group["id"] for group in user_groups_list)
+            raise
 
 
 async def gen_group_embeddings(
