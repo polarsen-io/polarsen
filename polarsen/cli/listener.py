@@ -220,14 +220,15 @@ async def _get_groups_not_embedded(conn: asyncpg.Connection, limit: int = 1) -> 
         LEFT JOIN ai.mistral_group_embeddings cge ON cge.group_id = mg.id
         LEFT JOIN general.chats c ON c.id = mg.chat_id
         LEFT JOIN LATERAL (
-            SELECT ARRAY_AGG(cm.message ORDER BY cm.sent_at) AS messages
+            SELECT COALESCE(ARRAY_AGG(cm.message ORDER BY cm.sent_at), '{}'::text[]) AS messages
             FROM ai.message_group_chats m
                      LEFT JOIN general.chat_messages cm ON cm.id = m.msg_id
             WHERE m.group_id = mg.id
               AND cm.message <> ''
             ) msg ON TRUE
-              -- Ignoring groups that are currently being processed
-        WHERE COALESCE(mg.meta ->> 'embeddings_status' <> 'processing', TRUE)
+              -- Ignoring groups currently processing or that exhausted their retries
+        WHERE COALESCE(mg.meta ->> 'embeddings_status', '') NOT IN ('processing', 'failed')
+             AND COALESCE((mg.meta ->> 'retry_after')::timestamptz, '-infinity') <= now()
              -- Only groups without embeddings yet
              AND cge.id IS NULL
         ORDER BY mg.id
@@ -268,18 +269,47 @@ async def process_embeddings_worker(
                     _group_ids = [_group["id"] for _group in _groups]
                     _processing_ids = set(_group_ids)
                     await MessageGroup.set_is_processing(conn, _group_ids)
+                failed_group_ids: list[int] = []
                 try:
-                    await gen_groups_embeddings(conn, groups=_groups, model_name=embedding_model, timeout=timeout)
+                    await gen_groups_embeddings(
+                        conn,
+                        groups=_groups,
+                        model_name=embedding_model,
+                        timeout=timeout,
+                        failed_group_ids=failed_group_ids,
+                    )
                 except Exception as e:
                     safe_err = _redact_secret(str(e) or type(e).__name__, env.MISTRAL_API_KEY)
                     worker_log.error(f"Error processing {len(_groups)} groups: {safe_err}")
-                    # Keep already-embedded groups marked done when a later user's batch fails
+                    # Keep already-embedded groups marked done, charge only the failing user's groups,
+                    # and reset subsequent users' untouched groups so they keep their retry budget.
                     done_ids = await MistralGroupEmbeddings.get_embedded_group_ids(conn, _group_ids)
                     if done_ids:
                         await MessageGroup.set_processing_done(conn, list(done_ids))
-                    failed_ids = [gid for gid in _group_ids if gid not in done_ids]
+                    if failed_group_ids:
+                        failed_ids = [gid for gid in failed_group_ids if gid not in done_ids]
+                        untouched_ids = [gid for gid in _group_ids if gid not in done_ids and gid not in failed_ids]
+                    else:
+                        failed_ids = [gid for gid in _group_ids if gid not in done_ids]
+                        untouched_ids = []
                     if failed_ids:
-                        await MessageGroup.set_processing_error(conn, failed_ids, message=safe_err)
+                        _results = await MessageGroup.set_processing_error(
+                            conn,
+                            failed_ids,
+                            message=safe_err,
+                            max_retries=env.MAX_INGESTION_RETRIES,
+                            base_delay=env.INGESTION_RETRY_BASE_DELAY,
+                            max_delay=env.INGESTION_RETRY_MAX_DELAY,
+                        )
+                        for _result in _results:
+                            if _result["status"] == "failed":
+                                worker_log.warning(
+                                    f"Group {_result['id']} ({_result['internal_code']}) failed "
+                                    f"{_result['attempts']} times, giving up "
+                                    f"(MAX_INGESTION_RETRIES={env.MAX_INGESTION_RETRIES})"
+                                )
+                    if untouched_ids:
+                        await MessageGroup.reset_processing(conn, untouched_ids)
                     _processing_ids = None  # Clear to prevent reset in outer except block
                     if not run_forever:
                         raise e

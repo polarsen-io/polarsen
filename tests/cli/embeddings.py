@@ -20,8 +20,8 @@ from tests.data.db import (
 )
 
 
-def _insert_message_groups(engine: psycopg.Connection, group_meta: dict | None = None):
-    users = [gen_user(), gen_user(api_keys={"mistral": "test-key-1234"})]
+def _insert_message_groups(engine: psycopg.Connection, group_meta: dict | None = None, nb_users: int = 2):
+    users = sorted((gen_user() for _ in range(nb_users)), key=lambda u: u["id"])
     chats = [gen_chat(created_by=u["id"]) for u in users]
     with engine.cursor() as cur:
         insert_many(cur, "general.users", users)
@@ -127,3 +127,67 @@ def test_gen_groups_embeddings_mixed_users(monkeypatch):
     asyncio.run(gen_groups_embeddings(cast(asyncpg.Connection, unittest.mock.MagicMock()), groups))
     assert saved == [(10, [float(ord("a"))] * 4), (30, [float(ord("c"))] * 4), (20, [float(ord("b"))] * 4)]
     assert request_users == [1, 2]
+
+
+@pytest.mark.parametrize(
+    "max_retries,base_delay,passes,expected_calls,expected_status,expected_attempts",
+    [
+        pytest.param(2, 0, [True, True, False], 2, "failed", 2, id="stops-after-budget"),
+        pytest.param(5, 3600, [True, False], 1, "error", 1, id="waits-for-backoff"),
+    ],
+)
+def test_embeddings_retry_policy(
+    loop, engine, monkeypatch, max_retries, base_delay, passes, expected_calls, expected_status, expected_attempts
+):
+    _insert_message_groups(engine)
+    mock_fn = unittest.mock.AsyncMock(side_effect=RuntimeError("boom"))
+    monkeypatch.setattr("polarsen.cli.listener.gen_groups_embeddings", mock_fn)
+    monkeypatch.setattr("polarsen.cli.listener.env.MAX_INGESTION_RETRIES", max_retries)
+    monkeypatch.setattr("polarsen.cli.listener.env.INGESTION_RETRY_BASE_DELAY", base_delay)
+    monkeypatch.setattr("polarsen.cli.listener.env.INGESTION_RETRY_MAX_DELAY", base_delay)
+
+    from polarsen.cli.listener import process_embeddings_worker
+    from polarsen.pg import get_pool
+
+    async def _run_once():
+        async with get_pool(PG_URL) as pool:
+            await process_embeddings_worker(pool=pool, worker_id=0, sleep_no_data=0, run_forever=False)
+
+    for expect_error in passes:
+        with pytest.raises(RuntimeError) if expect_error else nullcontext():
+            loop.run_until_complete(_run_once())
+
+    groups = fetch_all(engine, "SELECT meta FROM ai.message_groups ORDER BY id")
+    assert mock_fn.await_count == expected_calls
+    assert all(
+        g["meta"]["embeddings_status"] == expected_status and g["meta"].get("attempts") == expected_attempts
+        for g in groups
+    )
+
+
+def test_embeddings_partial_user_failure_only_charges_failing_user(loop, engine, monkeypatch):
+    """When user 2 fails mid-batch, user 1 stays done and user 3 is reset without losing retries."""
+    _insert_message_groups(engine, nb_users=3)
+    calls = 0
+
+    async def fake_fetch(inputs, **_kwargs):
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            raise RuntimeError("user 2 boom")
+        return [[0.1] * 1024 for _ in inputs], {"total": 1, "input": 1, "output": 0}
+
+    monkeypatch.setattr("polarsen.ai.embeddings.mistral.fetch_embeddings", fake_fetch)
+    from polarsen.cli.listener import process_embeddings_worker
+    from polarsen.pg import get_pool
+
+    async def _run():
+        async with get_pool(PG_URL) as pool:
+            await process_embeddings_worker(pool=pool, worker_id=0, sleep_no_data=0, run_forever=False)
+
+    with pytest.raises(RuntimeError, match="user 2 boom"):
+        loop.run_until_complete(_run())
+
+    rows = fetch_all(engine, "SELECT meta FROM ai.message_groups ORDER BY id")
+    assert [r["meta"].get("embeddings_status") for r in rows] == ["done", "error", None]
+    assert [r["meta"].get("attempts") for r in rows] == [None, 1, None]
