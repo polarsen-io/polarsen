@@ -1,47 +1,36 @@
 import asyncio
+import re
 import textwrap
 from enum import Enum
 from typing import TypeGuard
 
-import telegram.error
 from niquests import AsyncSession
-from telegram import (
-    Update,
-    ReplyKeyboardMarkup,
-    InlineKeyboardButton,
-    KeyboardButton,
-    MenuButton,
-    InlineKeyboardMarkup,
-    MaybeInaccessibleMessage,
-    Message,
-)
-from telegram.ext import (
-    ApplicationBuilder,
-    CommandHandler,
-    ContextTypes,
-    MessageHandler,
-    filters,
-    CallbackQueryHandler,
-)
 
 from polarsen.logs import logs
 from .data import User, UserState, ask_question, give_feedback, upload_chat
 from .env import API_URI, api_headers
 from .html import escape_html, sanitize_html
 from .intl import TranslateFn
-from .models import Chat, ChatUpload
-from .models import EmbeddingResult
-from .utils import handle_errors
+from .models import Chat, ChatUpload, EmbeddingResult
+from .telegram import (
+    ReplyMarkup,
+    TelegramBadRequest,
+    TelegramClient,
+    TgMessage,
+    TgUpdate,
+    inline_keyboard,
+    reply_keyboard,
+)
+from .utils import HandlerFn, handle_errors
+
+_COMMAND_RE = re.compile(r"^/([A-Za-z0-9_]{1,32})(?:@([A-Za-z0-9_]+))?(?:\s|$)")
+_VALID_FEEDBACKS = frozenset({"ok", "ko", "do_not_know"})
 
 
-async def start_handler(update: Update, _: ContextTypes.DEFAULT_TYPE) -> None:
-    """
-    Handle the /start command.
-    """
-
-    if not update.message:
-        return
-    if not update.effective_user:
+@handle_errors
+async def start_handler(client: TelegramClient, update: TgUpdate) -> None:
+    """Handle the /start command."""
+    if not update.message or not update.effective_user:
         return
     user = User(
         update.effective_user.id,
@@ -52,21 +41,19 @@ async def start_handler(update: Update, _: ContextTypes.DEFAULT_TYPE) -> None:
     logs.info(f"New user: {update.effective_user.first_name} {update.effective_user.last_name}")
     await user.save()
 
-    keyboard = [
-        [KeyboardButton(user.t("list_chats_btn")), KeyboardButton(user.t("select_chats_btn"))],
-        [KeyboardButton(user.t("ask_question_btn"))],
-        [KeyboardButton(user.t("select_ai_btn"))],
-    ]
-    reply_markup = ReplyKeyboardMarkup(keyboard, resize_keyboard=True)
-    await update.message.reply_text(user.t("start_message"), reply_markup=reply_markup)
+    markup = reply_keyboard(
+        [
+            [user.t("list_chats_btn"), user.t("select_chats_btn")],
+            [user.t("ask_question_btn")],
+            [user.t("select_ai_btn")],
+        ]
+    )
+    await client.reply(update.message, user.t("start_message"), reply_markup=markup)
 
 
 @handle_errors
-async def handle_message(update: Update, _: ContextTypes.DEFAULT_TYPE) -> None:
-    """
-    Handle incoming messages from the user.
-    """
-
+async def handle_message(client: TelegramClient, update: TgUpdate) -> None:
+    """Handle incoming text messages from the user."""
     if not update.effective_user:
         return
 
@@ -76,48 +63,48 @@ async def handle_message(update: Update, _: ContextTypes.DEFAULT_TYPE) -> None:
         logs.warning("Received an update without a message, ignoring.")
         return
 
-    msg = update.message.text
+    message = update.message
+    msg = message.text
 
     if user.state == UserState.AWAITING_API_KEY:
         if not msg:
-            await update.message.reply_text(user.t("api_key_empty_error"))
+            await client.reply(message, user.t("api_key_empty_error"))
             return
         logs.debug(f"User {user.id} is setting API key for {user.selected_model_source} ")
-        # Save the API key for the selected model
         user.api_keys[user.selected_model_source] = msg
         user.state = UserState.NORMAL
-        await update.message.reply_text(user.t("api_key_saved").format(source=user.selected_model_source.title()))
+        await client.reply(message, user.t("api_key_saved").format(source=user.selected_model_source.title()))
         return
     elif msg == user.t("list_chats_btn"):
         if not user.chats and not user.uploads:
-            await update.message.reply_text(user.t("no_chats"))
+            await client.reply(message, user.t("no_chats"))
             return
         html = fmt_chats(chats=user.chats, uploads=user.uploads, t=user.t)
         if html is None:
             return
-        await update.message.reply_html(html)
+        await client.reply(message, html, parse_mode="HTML")
     elif msg == user.t("select_chats_btn"):
         resp, keyboard = await _select_chat(user)
-        await update.message.reply_text(resp, reply_markup=keyboard)
+        await client.reply(message, resp, reply_markup=keyboard)
     elif msg == user.t("select_ai_btn"):
         resp, keyboard = await _select_ai(user)
-        await update.message.reply_text(resp, reply_markup=keyboard)
+        await client.reply(message, resp, reply_markup=keyboard)
     elif msg == user.t("ask_question_btn"):
         if user.selected_chat_id is None:
-            await update.message.reply_text(user.t("no_chat_selected"))
+            await client.reply(message, user.t("no_chat_selected"))
         else:
-            await update.message.reply_text(user.t("ask_question_prompt").format(chat=user.selected_chat_name))
+            await client.reply(message, user.t("ask_question_prompt").format(chat=user.selected_chat_name))
     elif msg is not None:
         if user.selected_chat_id is None:
-            await update.message.reply_text(user.t("no_chat_selected"))
+            await client.reply(message, user.t("no_chat_selected"))
             return
         if user.selected_model is None:
-            await update.message.reply_text(user.t("no_model_selected"))
+            await client.reply(message, user.t("no_model_selected"))
             return
         if user.selected_model_api_key is None:
-            # Set user state to awaiting API key and ask for it
-            resp, reply_keyboard = _ask_api_key(user)
-            await update.message.reply_text(resp, reply_markup=reply_keyboard)
+            resp, markup = _ask_api_key_prompt(user)
+            await client.reply(message, resp, reply_markup=markup)
+            user.state = UserState.AWAITING_API_KEY
             return
 
         if user.id is None:
@@ -134,43 +121,36 @@ async def handle_message(update: Update, _: ContextTypes.DEFAULT_TYPE) -> None:
         question_id = resp["question_id"]
         user.set_last_question(question_id=question_id, results=resp["results"], response=response)
         feedback_prefix = f"{CallbackPrefix.feedback.value}{question_id}"
-        keyboard = [
+        markup = inline_keyboard(
             [
-                InlineKeyboardButton(
-                    user.t("show_question_context_btn"), callback_data=CallbackPrefix.show_context.value
-                ),
-            ],
-            [
-                InlineKeyboardButton(user.t("feedback_ok_btn"), callback_data=f"{feedback_prefix}-ok"),
-                InlineKeyboardButton(user.t("feedback_ko_btn"), callback_data=f"{feedback_prefix}-ko"),
-            ],
-            [
-                InlineKeyboardButton(
-                    user.t("feedback_do_not_know_btn"), callback_data=f"{feedback_prefix}-do_not_know"
-                ),
-            ],
-        ]
-        reply_markup = InlineKeyboardMarkup(keyboard)
+                [(user.t("show_question_context_btn"), CallbackPrefix.show_context.value)],
+                [
+                    (user.t("feedback_ok_btn"), f"{feedback_prefix}-ok"),
+                    (user.t("feedback_ko_btn"), f"{feedback_prefix}-ko"),
+                ],
+                [(user.t("feedback_do_not_know_btn"), f"{feedback_prefix}-do_not_know")],
+            ]
+        )
 
-        await update.message.reply_html(sanitize_html(response), reply_markup=reply_markup)
+        await client.reply(message, sanitize_html(response), parse_mode="HTML", reply_markup=markup)
     else:
-        await update.message.reply_text(user.t("unknown_command"))
+        await client.reply(message, user.t("unknown_command"))
 
 
 @handle_errors
-async def handle_file_upload(update: Update, _: ContextTypes.DEFAULT_TYPE) -> None:
-    if not update.effective_user:
-        return
-    if not update.message:
+async def handle_file_upload(client: TelegramClient, update: TgUpdate) -> None:
+    """Handle JSON chat export uploads."""
+    if not update.effective_user or not update.message:
         return
 
+    message = update.message
     user = await User.load_user(update.effective_user)
     if user.state == UserState.AWAITING_CHAT_UPLOAD:
         if user.id is None:
             raise ValueError("User ID is not set. Please load the user from the database.")
-        document = update.message.document
+        document = message.document
         if not document:
-            await update.message.reply_text(user.t("upload_chat_error"))
+            await client.reply(message, user.t("upload_chat_error"))
             return
         logs.info(f"User {user.id} is uploading chat {document.file_name}")
         if document.file_name is None:
@@ -179,170 +159,162 @@ async def handle_file_upload(update: Update, _: ContextTypes.DEFAULT_TYPE) -> No
             raise ValueError("Document mime type is None")
 
         try:
-            file = await document.get_file()
-        except telegram.error.BadRequest as e:
+            file = await client.get_file(document.file_id)
+        except TelegramBadRequest as e:
             logs.debug(f"Failed to get file for document {document.file_name}: {e}")
-            await update.message.reply_text(
-                user.t("upload_chat_error") + user.t("error_detail").format(detail=e.message)
+            await client.reply(
+                message,
+                user.t("upload_chat_error") + user.t("error_detail").format(detail=e.message),
             )
             return
-        url = file._get_encoded_url()
+        if not file.file_path:
+            await client.reply(message, user.t("upload_chat_error"))
+            return
+        url = client.file_url(file.file_path)
         await upload_chat(url, filename=document.file_name, mime_type=document.mime_type, user_id=user.id)
 
-        # Handle chat upload logic here
-        # For now, just acknowledge the upload
         user.state = UserState.NORMAL
-        await update.message.reply_text(user.t("chat_uploaded").format(chat_name=document.file_name))
-        return
+        await client.reply(message, user.t("chat_uploaded").format(chat_name=document.file_name))
 
 
 @handle_errors
-async def stop_handler(update: Update, _: ContextTypes.DEFAULT_TYPE) -> None:
-    """
-    Handle the /stop command.
-    """
-    if not update.effective_user:
-        return
-    if not update.message:
+async def stop_handler(client: TelegramClient, update: TgUpdate) -> None:
+    """Handle the /stop command."""
+    if not update.effective_user or not update.message:
         return
     user = await User.load_user(update.effective_user)
-    await update.message.reply_text(user.t("stop_message"))
+    await client.reply(update.message, user.t("stop_message"))
 
 
 @handle_errors
-async def help_handler(update: Update, _: ContextTypes.DEFAULT_TYPE) -> None:
-    """
-    Handle the /help command.
-    """
-    if not update.effective_user:
-        return
-    if not update.message:
+async def help_handler(client: TelegramClient, update: TgUpdate) -> None:
+    """Handle the /help command."""
+    if not update.effective_user or not update.message:
         return
     user = await User.load_user(update.effective_user)
-    await update.message.reply_text(user.t("help_message"))
+    await client.reply(update.message, user.t("help_message"))
 
 
 @handle_errors
-async def select_chat_handler(update: Update, _: ContextTypes.DEFAULT_TYPE) -> None:
+async def select_chat_handler(client: TelegramClient, update: TgUpdate) -> None:
     """Handle the /select_chats command."""
-    if not update.effective_user:
-        return
-    if not update.message:
+    if not update.effective_user or not update.message:
         return
     user = await User.load_user(update.effective_user)
     resp, keyboard = await _select_chat(user)
-    await update.message.reply_text(resp, reply_markup=keyboard)
+    await client.reply(update.message, resp, reply_markup=keyboard)
 
 
 @handle_errors
-async def list_chats_handler(update: Update, _: ContextTypes.DEFAULT_TYPE) -> None:
+async def list_chats_handler(client: TelegramClient, update: TgUpdate) -> None:
     """Handle the /list_chats command."""
-    if not update.effective_user:
-        return
-    if not update.message:
+    if not update.effective_user or not update.message:
         return
     user = await User.load_user(update.effective_user)
     msg = fmt_chats(chats=user.chats, uploads=user.uploads, t=user.t)
     if msg is None:
         return
-    await update.message.reply_html(msg)
+    await client.reply(update.message, msg, parse_mode="HTML")
 
 
 @handle_errors
-async def select_ai_handler(update: Update, _: ContextTypes.DEFAULT_TYPE) -> None:
+async def select_ai_handler(client: TelegramClient, update: TgUpdate) -> None:
     """Handle the /select_ai command."""
-    if not update.effective_user:
-        return
-    if not update.message:
+    if not update.effective_user or not update.message:
         return
     user = await User.load_user(update.effective_user)
     resp, keyboard = await _select_ai(user)
-    await update.message.reply_text(resp, reply_markup=keyboard)
+    await client.reply(update.message, resp, reply_markup=keyboard)
 
 
 @handle_errors
-async def upload_chat_handler(update: Update, _: ContextTypes.DEFAULT_TYPE) -> None:
+async def upload_chat_handler(client: TelegramClient, update: TgUpdate) -> None:
     """Handle the /add_chat command."""
-    if not update.effective_user:
-        return
-    if not update.message:
+    if not update.effective_user or not update.message:
         return
     user = await User.load_user(update.effective_user)
-    # Set user state to awaiting chat upload
     user.state = UserState.AWAITING_CHAT_UPLOAD
     await user.save()
-    keyboard = [[InlineKeyboardButton(user.t("cancel_btn"), callback_data="cancel")]]
-    reply_markup = InlineKeyboardMarkup(keyboard)
-    await update.message.reply_text(user.t("upload_chat"), reply_markup=reply_markup)
+    markup = inline_keyboard([[(user.t("cancel_btn"), CallbackPrefix.cancel.value)]])
+    await client.reply(update.message, user.t("upload_chat"), reply_markup=markup)
 
 
-async def handle_callback_queries(update: Update, _: ContextTypes.DEFAULT_TYPE) -> None:
-    """Parses the CallbackQuery and updates the message text."""
+@handle_errors
+async def handle_callback_queries(client: TelegramClient, update: TgUpdate) -> None:
+    """Parse the callback query and update the message or user state."""
     query = update.callback_query
-    if not query or query.data is None:
-        return  # No callback query to process
-    if not update.effective_user:
+    if not query or query.data is None or not update.effective_user:
         return
     user = await User.load_user(update.effective_user)
 
-    await query.answer()  # Acknowledge the callback query
-    # Handle Cancel
+    await client.answer_callback_query(query.id)
+
     if query.data == CallbackPrefix.cancel.value:
         user.state = UserState.NORMAL
-        await query.edit_message_text(user.t("action_cancelled"))
+        if _is_accessible_message(query.message):
+            await client.edit_message_text(query.message.chat.id, query.message.message_id, user.t("action_cancelled"))
         return
-    # Handle Show Context
     elif query.data == CallbackPrefix.show_context.value:
         if _is_accessible_message(query.message) and user.last_question is not None:
-            await query.message.reply_html(_fmt_summaries(user.last_question["results"]))
+            await client.reply(query.message, _fmt_summaries(user.last_question["results"]), parse_mode="HTML")
         else:
             logs.warning("Query message is not accessible or last question is None, cannot show context.")
-    # Giving a feedback
     elif query.data.startswith(CallbackPrefix.feedback.value):
-        feedback = query.data.lstrip(CallbackPrefix.feedback.value)
-        question_id, feedback = feedback.split("-")
+        raw_feedback = query.data.removeprefix(CallbackPrefix.feedback.value)
+        parts = raw_feedback.split("-", 1)
+        if len(parts) != 2 or not parts[0].isdigit() or parts[1] not in _VALID_FEEDBACKS:
+            logs.warning(f"Ignoring invalid feedback callback payload: {query.data!r}")
+            return
+        question_id, feedback = int(parts[0]), parts[1]
         await give_feedback(
-            question_id=int(question_id),
+            question_id=question_id,
             feedback=feedback,
         )
-        await query.edit_message_reply_markup(None)
         if _is_accessible_message(query.message):
-            await query.message.reply_text(user.t("feedback_received"))
+            await client.edit_message_reply_markup(query.message.chat.id, query.message.message_id, None)
+            await client.reply(query.message, user.t("feedback_received"))
         else:
-            logs.warning("Query message is not accessible, cannot reply with API key request.")
-        # await query.edit_message_text(text=user.t("feedback_received"))
-    # Select model
+            logs.warning("Query message is not accessible, cannot update feedback message.")
     elif query.data.startswith(CallbackPrefix.model.value):
-        model_name = query.data.split(CallbackPrefix.model.value)[1]
+        model_name = query.data.removeprefix(CallbackPrefix.model.value)
         user.selected_model = model_name
-        await query.edit_message_text(text=user.t("selected_model").format(model=model_name))
+        user.state = UserState.NORMAL
+        if _is_accessible_message(query.message):
+            await client.edit_message_text(
+                query.message.chat.id,
+                query.message.message_id,
+                user.t("selected_model").format(model=model_name),
+            )
         await user.save()
         if not user.selected_model_api_key:
-            resp, reply_keyboard = _ask_api_key(user)
             if query.message is None:
                 raise ValueError("Query message is None, cannot reply.")
             if _is_accessible_message(query.message):
-                await query.message.reply_text(resp, reply_markup=reply_keyboard)
+                resp, markup = _ask_api_key_prompt(user)
+                await client.reply(query.message, resp, reply_markup=markup)
+                user.state = UserState.AWAITING_API_KEY
             else:
                 logs.warning("Query message is not accessible, cannot reply with API key request.")
     elif query.data.startswith(CallbackPrefix.chat.value):
-        selected_chat_id = int(query.data.lstrip(CallbackPrefix.chat.value))
+        selected_chat_id = int(query.data.removeprefix(CallbackPrefix.chat.value))
         user.selected_chat_id = selected_chat_id
-        await query.edit_message_text(text=user.t("selected_chat").format(chat=user.selected_chat_name))
+        if _is_accessible_message(query.message):
+            await client.edit_message_text(
+                query.message.chat.id,
+                query.message.message_id,
+                user.t("selected_chat").format(chat=user.selected_chat_name),
+            )
         await user.save()
 
 
 # Utils
 
 
-def _is_accessible_message(message: MaybeInaccessibleMessage | None) -> TypeGuard[Message]:
-    if message is None:
-        return False
-    return message.is_accessible
+def _is_accessible_message(message: TgMessage | None) -> TypeGuard[TgMessage]:
+    return message is not None and message.is_accessible
 
 
 def fmt_chats(chats: list[Chat], uploads: list[ChatUpload], t: TranslateFn) -> str | None:
-    # Processing Chats
     html = ""
     for chat in chats:
         html += textwrap.dedent(
@@ -359,7 +331,6 @@ def fmt_chats(chats: list[Chat], uploads: list[ChatUpload], t: TranslateFn) -> s
     if html:
         msg = t("list_chats_resp").format(chats=html)
 
-    # Processing Uploads
     html = ""
     for upload in uploads:
         if upload["processed_at"] is not None:
@@ -377,7 +348,6 @@ def fmt_chats(chats: list[Chat], uploads: list[ChatUpload], t: TranslateFn) -> s
     if html:
         upload_msg = t("list_uploads_resp").format(uploads=html)
 
-    # Combine messages
     _final_msg = ""
     if msg:
         _final_msg += msg
@@ -416,42 +386,32 @@ class CallbackPrefix(Enum):
     show_context = "showcontext"
 
 
-async def _select_chat(user: User):
-    keyboard = [
-        [InlineKeyboardButton(chat["name"], callback_data=CallbackPrefix.chat.value + str(chat["id"]))]
-        for chat in user.chats
-    ]
-    reply_markup = InlineKeyboardMarkup(keyboard)
-    return user.t("select_chats_btn"), reply_markup
+async def _select_chat(user: User) -> tuple[str, ReplyMarkup]:
+    rows = [[(chat["name"], CallbackPrefix.chat.value + str(chat["id"]))] for chat in user.chats]
+    return user.t("select_chats_btn"), inline_keyboard(rows)
 
 
-async def _select_ai(user: User):
+async def _select_ai(user: User) -> tuple[str, ReplyMarkup]:
     async with AsyncSession() as session:
         resp = await session.get(f"{API_URI}/models", headers=api_headers())
         resp.raise_for_status()
     models = resp.json()
 
-    buttons = []
+    rows: list[list[tuple[str, str]]] = []
     for model in models:
         _name = model["name"]
         if _name == user.selected_model:
             _name = f"✅ {_name}"
         if model["source"] in user.api_keys:
             _name += " 🔑"
-        _button = InlineKeyboardButton(_name, callback_data=CallbackPrefix.model.value + model["name"])
-        buttons.append([_button])
+        rows.append([(_name, CallbackPrefix.model.value + model["name"])])
 
-    reply_markup = InlineKeyboardMarkup(buttons)
-    return user.t("select_ai_btn"), reply_markup
+    return user.t("select_ai_btn"), inline_keyboard(rows)
 
 
-def _ask_api_key(user: User) -> tuple[str, InlineKeyboardMarkup]:
-    # Set user state to awaiting API key and ask for it
-    user.state = UserState.AWAITING_API_KEY
-    # Create cancel keyboard
-    keyboard = [[InlineKeyboardButton(user.t("cancel_btn"), callback_data="cancel")]]
-    reply_markup = InlineKeyboardMarkup(keyboard)
-    return user.t("enter_api_key").format(source=user.selected_model_source.title()), reply_markup
+def _ask_api_key_prompt(user: User) -> tuple[str, ReplyMarkup]:
+    markup = inline_keyboard([[(user.t("cancel_btn"), CallbackPrefix.cancel.value)]])
+    return user.t("enter_api_key").format(source=user.selected_model_source.title()), markup
 
 
 _COMMANDS = {
@@ -464,63 +424,80 @@ _COMMANDS = {
     "add_chat": "Add a new chat",
 }
 
+_COMMAND_HANDLERS: dict[str, HandlerFn] = {
+    "start": start_handler,
+    "help": help_handler,
+    "stop": stop_handler,
+    "select_chats": select_chat_handler,
+    "list_chats": list_chats_handler,
+    "select_ai": select_ai_handler,
+    "add_chat": upload_chat_handler,
+}
 
-async def wait_forever():
-    await asyncio.Event().wait()
+
+def _parse_command(message: TgMessage, *, bot_username: str | None = None) -> tuple[bool, str | None]:
+    """Return (is_command, target_cmd) validating the Telegram bot_command entity and @username."""
+    text = message.text
+    if not text or not message.entities:
+        return False, None
+
+    cmd_entity = next((e for e in message.entities if e.type == "bot_command" and e.offset == 0), None)
+    if cmd_entity is None:
+        return False, None
+
+    match = _COMMAND_RE.match(text[: cmd_entity.length])
+    if match is None:
+        return False, None
+
+    cmd = match.group(1).lower()
+    target = match.group(2)
+    if target is not None and (bot_username is None or target.lower() != bot_username.lower()):
+        return True, None
+    return True, cmd
 
 
-MENU_BTN = MenuButton(
-    type="commands",
-    api_kwargs=None,  # No additional API kwargs
-)
+async def _dispatch(client: TelegramClient, update: TgUpdate, *, bot_username: str | None = None) -> None:
+    """Route a Telegram update to its matching command, callback, document, or message handler."""
+    if update.callback_query is not None:
+        await handle_callback_queries(client, update)
+        return
+    msg = update.message
+    if msg is None:
+        return
+    if msg.document is not None and msg.document.mime_type == "application/json":
+        await handle_file_upload(client, update)
+        return
+    if msg.text is not None:
+        is_command, cmd = _parse_command(msg, bot_username=bot_username)
+        if is_command:
+            handler = _COMMAND_HANDLERS.get(cmd) if cmd is not None else None
+            if handler is not None:
+                await handler(client, update)
+            return
+        await handle_message(client, update)
 
 
 async def run_bot(token: str, shutdown_event: asyncio.Event) -> None:
-    app = ApplicationBuilder().token(token).build()
-    handlers = [
-        CommandHandler(["start"], start_handler),
-        CommandHandler(["help"], help_handler),
-        CommandHandler(["stop"], stop_handler),
-        CommandHandler(["select_chats"], select_chat_handler),
-        CommandHandler(["list_chats"], list_chats_handler),
-        CommandHandler(["select_ai"], select_ai_handler),
-        CommandHandler(["add_chat"], upload_chat_handler),
-        CallbackQueryHandler(handle_callback_queries),
-        MessageHandler(filters.TEXT & ~filters.COMMAND, handle_message),
-        MessageHandler(filters.Document.MimeType("application/json"), handle_file_upload),  # Handle document uploads
-    ]
-    for handler in handlers:
-        if isinstance(handler, CommandHandler):
-            if not (handler.commands & _COMMANDS.keys()):
-                raise ValueError(f"Could not find command {handler.commands} in _COMMANDS")
+    """Start the Telegram polling loop until shutdown_event is set."""
+    if _COMMAND_HANDLERS.keys() != _COMMANDS.keys():
+        raise ValueError(f"Mismatched bot commands: {_COMMAND_HANDLERS.keys() ^ _COMMANDS.keys()}")
 
-    for _handler in handlers:
-        app.add_handler(_handler)
     logs.info("Initializing bot")
-    # Run application and webserver together
-    async with app:
-        await app.bot.set_chat_menu_button(menu_button=MENU_BTN)
-        if app.updater is None:
-            raise ValueError("Application updater is not initialized")
-        await app.updater.start_polling()
-        logs.info("Bot started")
-        await app.start()
-        logs.info("Waiting forever")
+    async with TelegramClient(token) as client:
+        me = await client.get_me()
+        await client.delete_webhook(drop_pending_updates=False)
+        await client.set_chat_menu_button()
+        logs.info(f"Bot started (@{me.username})")
         try:
-            await shutdown_event.wait()
+            await client.poll(shutdown_event, lambda update: _dispatch(client, update, bot_username=me.username))
             logs.info("Shutdown event received")
         finally:
             logs.info("Saving users infos")
             await User.save_all_users()
             logs.info("Users infos saved")
-            logs.info("Stopping bot...")
-            await app.updater.stop()
-            await app.stop()
             logs.info("Bot stopped")
 
 
-def show_commands():
-    """
-    Show the available commands for the bot.
-    """
+def show_commands() -> None:
+    """Show the available commands for the bot."""
     print("\n".join(f"{cmd} - {desc}" for cmd, desc in _COMMANDS.items()))

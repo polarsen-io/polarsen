@@ -1,4 +1,5 @@
 import os
+import re
 from typing import TYPE_CHECKING, cast
 
 if TYPE_CHECKING:
@@ -13,10 +14,17 @@ except ImportError:
 
 capture_exception = None
 
+_BOT_TOKEN_RE = re.compile(r"bot\d+(?::|%3[Aa])[A-Za-z0-9_-]+")
+
+
+def _scrub_telegram_token(text: str) -> str:
+    """Replace Telegram bot tokens in URLs or log messages."""
+    return _BOT_TOKEN_RE.sub("bot<redacted>", text)
+
 
 def _strip_query(url: str) -> str:
-    """Return a URL without its query string."""
-    return url.split("?", 1)[0]
+    """Return a URL without its query string or Telegram bot token."""
+    return _scrub_telegram_token(url.split("?", 1)[0])
 
 
 def scrub_event(event: "Event", _hint: "Hint") -> "Event":
@@ -37,7 +45,9 @@ def scrub_event(event: "Event", _hint: "Hint") -> "Event":
 
 
 def scrub_breadcrumb(crumb: "Breadcrumb", _hint: "BreadcrumbHint") -> "Breadcrumb":
-    """Drop query strings from HTTP client breadcrumbs (the bot calls the API with api_key in the query)."""
+    """Drop query strings and Telegram bot tokens from HTTP and logging breadcrumbs."""
+    if isinstance(crumb.get("message"), str):
+        crumb["message"] = _scrub_telegram_token(crumb["message"])
     data = crumb.get("data")
     if isinstance(data, dict):
         data.pop("http.query", None)

@@ -18,6 +18,29 @@ ASK_URL = "http://api:5050/chats/1/ask?api_key=sk-secret&question=hello"
             {"breadcrumbs": {"values": [{"data": {"url": "http://api:5050/chats/1/ask"}}]}},
             id="http-breadcrumb",
         ),
+        pytest.param(
+            {
+                "breadcrumbs": {
+                    "values": [
+                        {
+                            "message": "Retrying after error: /bot123456:SECRET_TOKEN/getUpdates",
+                            "data": {"url": "https://api.telegram.org/file/bot123456:SECRET_TOKEN/a.json"},
+                        }
+                    ]
+                }
+            },
+            {
+                "breadcrumbs": {
+                    "values": [
+                        {
+                            "message": "Retrying after error: /bot<redacted>/getUpdates",
+                            "data": {"url": "https://api.telegram.org/file/bot<redacted>/a.json"},
+                        }
+                    ]
+                }
+            },
+            id="telegram-token-breadcrumb",
+        ),
         pytest.param({"message": "boom"}, {"message": "boom"}, id="no-request"),
     ],
 )

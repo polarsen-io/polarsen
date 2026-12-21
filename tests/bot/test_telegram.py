@@ -1,0 +1,407 @@
+import asyncio
+import logging
+from contextlib import nullcontext
+from dataclasses import dataclass, field
+from typing import cast
+
+import msgspec
+import niquests
+import pytest
+
+from polarsen.bot import bot
+from polarsen.bot.data import User, UserState, download_telegram_file
+from polarsen.bot.telegram import (
+    TelegramBadRequest,
+    TelegramClient,
+    TelegramError,
+    TelegramRateLimit,
+    TgCallbackQuery,
+    TgChat,
+    TgDocument,
+    TgMessage,
+    TgMessageEntity,
+    TgUpdate,
+    TgUser,
+    inline_keyboard,
+)
+from polarsen.bot.utils import handle_errors
+
+_TOKEN = "123456:SECRET_TOKEN_XYZ"
+
+
+@dataclass
+class _FakeResponse:
+    status_code: int | None
+    content: bytes | None
+    headers: dict[str, str] = field(default_factory=dict)
+
+
+class _FakeSession:
+    def __init__(self, outcomes: list[_FakeResponse | Exception]) -> None:
+        self.max_redirects: int = 10
+        self.outcomes = list(outcomes)
+        self.calls: list[tuple[str, dict[str, object], float, bool]] = []
+
+    async def post(
+        self,
+        url: str,
+        *,
+        json: dict[str, object],
+        timeout: float,
+        allow_redirects: bool,
+    ) -> _FakeResponse:
+        self.calls.append((url, json, timeout, allow_redirects))
+        outcome = self.outcomes.pop(0)
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
+
+    async def get(self, url: str, *, stream: bool, allow_redirects: bool) -> _FakeResponse:
+        self.calls.append((url, {"stream": stream}, 0.0, allow_redirects))
+        outcome = self.outcomes.pop(0)
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
+
+
+def _ok_msg(message_id: int = 7, chat_id: int = 42) -> _FakeResponse:
+    body = msgspec.json.encode({"ok": True, "result": {"message_id": message_id, "chat": {"id": chat_id}, "date": 1}})
+    return _FakeResponse(status_code=200, content=body)
+
+
+@pytest.mark.parametrize(
+    "outcomes,expectation,expected_calls",
+    [
+        pytest.param([_ok_msg()], nullcontext(), 1, id="ok-send-message"),
+        pytest.param(
+            [
+                _FakeResponse(
+                    400,
+                    msgspec.json.encode(
+                        {"ok": False, "error_code": 400, "description": "Bad Request: file is too big"}
+                    ),
+                )
+            ],
+            pytest.raises(TelegramBadRequest, match="file is too big"),
+            1,
+            id="bad-request-400",
+        ),
+        pytest.param(
+            [
+                _FakeResponse(
+                    429,
+                    msgspec.json.encode(
+                        {
+                            "ok": False,
+                            "error_code": 429,
+                            "description": "Too Many Requests",
+                            "parameters": {"retry_after": 1},
+                        }
+                    ),
+                ),
+                _ok_msg(),
+            ],
+            nullcontext(),
+            2,
+            id="rate-limit-429-retry",
+        ),
+        pytest.param(
+            [niquests.ConnectionError(f"failed https://api.telegram.org/bot{_TOKEN}/sendMessage")],
+            pytest.raises(TelegramError, match=r"bot<redacted>"),
+            1,
+            id="network-error-redacts-token",
+        ),
+        pytest.param(
+            [_FakeResponse(302, b"<html>redirect</html>")],
+            pytest.raises(TelegramError, match="HTTP 302"),
+            1,
+            id="redirect-rejected",
+        ),
+    ],
+)
+def test_telegram_client_calls_and_errors(monkeypatch, outcomes, expectation, expected_calls):
+    async def _no_sleep(_delay: float) -> None:
+        return None
+
+    monkeypatch.setattr(asyncio, "sleep", _no_sleep)
+    session = _FakeSession(outcomes)
+    client = TelegramClient(_TOKEN, session=session)
+    assert session.max_redirects == 0
+
+    markup = inline_keyboard([[("Cancel", "cancel")]])
+    topic_msg = TgMessage(message_id=1, chat=TgChat(id=42), date=1, message_thread_id=99, is_topic_message=True)
+
+    async def _run() -> TgMessage:
+        return await client.reply(topic_msg, "<b>hi</b>", parse_mode="HTML", reply_markup=markup)
+
+    with expectation as exc_info:
+        msg = asyncio.run(_run())
+        assert msg.message_id == 7
+        assert session.calls[0][1] == {
+            "chat_id": 42,
+            "text": "<b>hi</b>",
+            "parse_mode": "HTML",
+            "reply_markup": {"inline_keyboard": [[{"text": "Cancel", "callback_data": "cancel"}]]},
+            "message_thread_id": 99,
+        }
+        assert session.calls[0][3] is False
+
+    if exc_info is not None:
+        assert _TOKEN not in str(exc_info.value)
+        assert exc_info.value.__cause__ is None
+
+    assert len(session.calls) == expected_calls
+
+
+def test_poll_offset_isolation_and_cancelled_poll_shutdown_ack():
+    shutdown = asyncio.Event()
+    get_updates_calls: list[tuple[int | None, int]] = []
+    handled: list[int] = []
+
+    async def _run() -> None:
+        batch = [
+            TgUpdate(update_id=10, message=TgMessage(message_id=1, chat=TgChat(id=1), date=1, text="boom")),
+            TgUpdate(update_id=11, message=TgMessage(message_id=2, chat=TgChat(id=1), date=1, text="ok")),
+        ]
+        client = TelegramClient(_TOKEN, session=_FakeSession([]))
+
+        async def _fake_get_updates(*, offset=None, timeout=30, limit=None, allowed_updates=None) -> list[TgUpdate]:
+            get_updates_calls.append((offset, timeout))
+            if offset is None:
+                return batch
+            if timeout > 0:
+                shutdown.set()
+                await asyncio.sleep(60)
+            return []
+
+        client.get_updates = _fake_get_updates  # type: ignore[method-assign]
+
+        async def _on_update(update: TgUpdate) -> None:
+            handled.append(update.update_id)
+            if update.update_id == 10:
+                raise RuntimeError("poison update")
+
+        await asyncio.wait_for(client.poll(shutdown, _on_update), timeout=2.0)
+
+    asyncio.run(_run())
+    assert handled == [10, 11]
+    assert get_updates_calls == [(None, 30), (12, 30), (12, 0)]
+
+
+@pytest.mark.parametrize(
+    "update,expected_target",
+    [
+        pytest.param(
+            TgUpdate(
+                update_id=1,
+                message=TgMessage(
+                    message_id=1,
+                    chat=TgChat(id=1),
+                    date=1,
+                    text="/help",
+                    entities=[TgMessageEntity(type="bot_command", offset=0, length=5)],
+                ),
+            ),
+            "help",
+            id="command",
+        ),
+        pytest.param(
+            TgUpdate(
+                update_id=2,
+                message=TgMessage(
+                    message_id=1,
+                    chat=TgChat(id=1),
+                    date=1,
+                    text="/help@polarsen_bot extra",
+                    entities=[TgMessageEntity(type="bot_command", offset=0, length=18)],
+                ),
+            ),
+            "help",
+            id="command-for-this-bot",
+        ),
+        pytest.param(
+            TgUpdate(
+                update_id=3,
+                message=TgMessage(
+                    message_id=1,
+                    chat=TgChat(id=1),
+                    date=1,
+                    text="/help@OtherBot",
+                    entities=[TgMessageEntity(type="bot_command", offset=0, length=14)],
+                ),
+            ),
+            None,
+            id="command-for-other-bot-ignored",
+        ),
+        pytest.param(
+            TgUpdate(
+                update_id=4,
+                message=TgMessage(
+                    message_id=1,
+                    chat=TgChat(id=1),
+                    date=1,
+                    text="/unknown",
+                    entities=[TgMessageEntity(type="bot_command", offset=0, length=8)],
+                ),
+            ),
+            None,
+            id="unknown-command-ignored",
+        ),
+        pytest.param(
+            TgUpdate(
+                update_id=5,
+                message=TgMessage(message_id=1, chat=TgChat(id=1), date=1, text="/help"),
+            ),
+            "message",
+            id="missing-entities-falls-back-to-text",
+        ),
+        pytest.param(
+            TgUpdate(update_id=6, message=TgMessage(message_id=1, chat=TgChat(id=1), date=1, text="hello")),
+            "message",
+            id="plain-text",
+        ),
+        pytest.param(
+            TgUpdate(
+                update_id=7,
+                message=TgMessage(
+                    message_id=1,
+                    chat=TgChat(id=1),
+                    date=1,
+                    document=TgDocument(file_id="f1", file_name="chat.json", mime_type="application/json"),
+                ),
+            ),
+            "upload",
+            id="json-document",
+        ),
+        pytest.param(
+            TgUpdate(
+                update_id=8,
+                message=TgMessage(
+                    message_id=1,
+                    chat=TgChat(id=1),
+                    date=1,
+                    document=TgDocument(file_id="f2", file_name="notes.txt", mime_type="text/plain"),
+                ),
+            ),
+            None,
+            id="non-json-document-ignored",
+        ),
+        pytest.param(
+            TgUpdate(
+                update_id=9,
+                callback_query=TgCallbackQuery(id="cb1", from_=TgUser(id=9), data="cancel"),
+            ),
+            "callback",
+            id="callback-query",
+        ),
+    ],
+)
+def test_dispatch_routing(monkeypatch, update: TgUpdate, expected_target: str | None):
+    called: list[str] = []
+
+    def _recorder(name: str):
+        async def _fn(_client: TelegramClient, _update: TgUpdate) -> None:
+            called.append(name)
+
+        return _fn
+
+    monkeypatch.setitem(bot._COMMAND_HANDLERS, "help", _recorder("help"))
+    monkeypatch.setattr(bot, "handle_message", _recorder("message"))
+    monkeypatch.setattr(bot, "handle_file_upload", _recorder("upload"))
+    monkeypatch.setattr(bot, "handle_callback_queries", _recorder("callback"))
+
+    client = TelegramClient(_TOKEN, session=_FakeSession([]))
+    asyncio.run(bot._dispatch(client, update, bot_username="polarsen_bot"))
+    assert called == ([expected_target] if expected_target is not None else [])
+
+
+def test_callback_guards_and_rate_limit_error_handler(monkeypatch):
+    user = User(telegram_id=1, id=1)
+    saved: list[bool] = []
+    feedback_calls: list[tuple[int, str]] = []
+
+    async def _load_user(_tg_user: TgUser) -> User:
+        return user
+
+    async def _save() -> None:
+        saved.append(True)
+
+    async def _give_feedback(question_id: int, feedback: str):
+        feedback_calls.append((question_id, feedback))
+        return {"status": "ok"}
+
+    monkeypatch.setattr(User, "load_user", staticmethod(_load_user))
+    monkeypatch.setattr(user, "save", _save)
+    monkeypatch.setattr(bot, "give_feedback", _give_feedback)
+
+    ok_bool = _FakeResponse(200, msgspec.json.encode({"ok": True, "result": True}))
+    session = _FakeSession([ok_bool, ok_bool])
+    client = TelegramClient(_TOKEN, session=session)
+
+    # Invalid feedback payload must not reach API
+    bad_fb = TgUpdate(
+        update_id=1,
+        callback_query=TgCallbackQuery(
+            id="q1",
+            from_=TgUser(id=1),
+            data="feedback-12-ok-invalid",
+            message=TgMessage(message_id=1, chat=TgChat(id=1), date=1),
+        ),
+    )
+    asyncio.run(bot.handle_callback_queries(client, bad_fb))
+    assert feedback_calls == []
+
+    # Inaccessible callback message (date=0) must clear prior AWAITING_API_KEY so next message isn't saved for new provider
+    user.state = UserState.AWAITING_API_KEY
+    user.selected_model = "gpt-4o"
+    inaccessible_model = TgUpdate(
+        update_id=2,
+        callback_query=TgCallbackQuery(
+            id="q2",
+            from_=TgUser(id=1),
+            data="select-model-mistral-small-latest",
+            message=TgMessage(message_id=2, chat=TgChat(id=1), date=0),
+        ),
+    )
+    asyncio.run(bot.handle_callback_queries(client, inaccessible_model))
+    assert user.state == UserState.NORMAL and saved == [True]
+
+    # Exhausted 429 must not trigger another sendMessage inside handle_errors
+    @handle_errors
+    async def _rate_limited(_client: TelegramClient, _update: TgUpdate) -> None:
+        raise TelegramRateLimit("Too Many Requests", retry_after=5)
+
+    calls_before = len(session.calls)
+    asyncio.run(
+        _rate_limited(client, TgUpdate(update_id=3, message=TgMessage(message_id=3, chat=TgChat(id=1), date=1)))
+    )
+    assert len(session.calls) == calls_before
+
+
+@pytest.mark.parametrize(
+    "outcome,match",
+    [
+        pytest.param(_FakeResponse(302, b""), "HTTP 302", id="302-without-location-rejected"),
+        pytest.param(
+            niquests.ConnectionError(f"boom https://api.telegram.org/file/bot{_TOKEN}/documents/a.json"),
+            r"bot<redacted>",
+            id="error-redacts-token",
+        ),
+    ],
+)
+def test_download_telegram_file_safety(outcome, match: str):
+    session = _FakeSession([outcome])
+    url = f"https://api.telegram.org/file/bot{_TOKEN}/documents/a.json"
+
+    with pytest.raises(niquests.HTTPError, match=match) as exc_info:
+        asyncio.run(download_telegram_file(cast(niquests.AsyncSession, session), url))
+
+    assert _TOKEN not in str(exc_info.value)
+    assert exc_info.value.__cause__ is None
+    assert session.calls[0][3] is False
+
+
+def test_client_repr_and_urllib3_level_hide_token():
+    client = TelegramClient(_TOKEN, session=_FakeSession([]))
+    assert _TOKEN not in repr(client)
+    assert logging.getLogger("urllib3._async.connectionpool").getEffectiveLevel() >= logging.ERROR

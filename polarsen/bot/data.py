@@ -1,18 +1,19 @@
 import typing
 from dataclasses import dataclass, field
 from enum import Enum
+from http import HTTPStatus
 from typing import TypedDict
 
 import msgspec
 import niquests
 from niquests import AsyncSession, HTTPError
-from telegram import User as TelegramUser
 
 from polarsen.common.utils import AISource, get_source_from_model, is_valid_source
 from polarsen.logs import logs
 from . import models
 from .env import API_URI, api_headers
 from .intl import i18n
+from .telegram import TgUser, redact_telegram_token
 
 __all__ = ("User", "UserState", "ask_question", "give_feedback", "upload_chat")
 
@@ -97,7 +98,7 @@ class User:
             resp.raise_for_status()
 
     @classmethod
-    async def load_user(cls, tg_user: TelegramUser):
+    async def load_user(cls, tg_user: TgUser):
         _cached_user = _USERS.get(tg_user.id)
         if _cached_user:
             return _cached_user
@@ -185,19 +186,24 @@ async def download_telegram_file(
     url: str,
     chunk_size: int = -1,
 ) -> tuple[typing.AsyncIterable[bytes], int | None]:
-    resp = await session.get(url, stream=True)
-    content_length = resp.headers.get("Content-Length")
-    resp.raise_for_status()
+    try:
+        resp = await session.get(url, stream=True, allow_redirects=False)
+        if resp.status_code != HTTPStatus.OK:
+            raise HTTPError(f"Telegram file download failed with HTTP {resp.status_code}")
+        content_length = resp.headers.get("Content-Length")
+    except niquests.RequestException as exc:
+        raise HTTPError(redact_telegram_token(f"Telegram file download failed: {exc}")) from None
 
     # Parse content_length to int if available
     parsed_content_length = int(content_length) if content_length is not None else None
 
     async def chunk_generator():
-        total_length = 0
-        content = await resp.iter_content(chunk_size=chunk_size)
-        async for chunk in content:
-            total_length += len(chunk)
-            yield chunk
+        try:
+            content = await resp.iter_content(chunk_size=chunk_size)
+            async for chunk in content:
+                yield chunk
+        except niquests.RequestException as exc:
+            raise HTTPError(redact_telegram_token(f"Telegram file download failed: {exc}")) from None
 
     return chunk_generator(), parsed_content_length
 
