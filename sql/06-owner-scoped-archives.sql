@@ -88,4 +88,15 @@ FROM general.chat_users cu
 WHERE uc.chat_user_id = cu.id
   AND cu.chat_id <> uc.chat_id;
 
+COMMENT ON COLUMN general.chats.chat_type_id IS 'Chat source platform (FK to general.chat_types) scoping archive identity.';
+COMMENT ON INDEX general.unique_chat_idx IS 'Unique archive per owner, source platform, and external peer ID.';
+COMMENT ON INDEX general.unique_chat_user_idx IS 'Unique participant per archive, source platform, and external user ID.';
+COMMENT ON CONSTRAINT unique_chat_user_id_chat_idx ON general.chat_users IS 'Composite key enabling archive-scoped foreign keys from chat_messages.';
+COMMENT ON CONSTRAINT unique_message_idx ON general.chat_messages IS 'Unique external message ID within a single archive.';
+COMMENT ON CONSTRAINT chat_messages_no_self_reply ON general.chat_messages IS 'Prevents self-reply cycles in recursive thread queries.';
+COMMENT ON CONSTRAINT chat_messages_reply_same_chat_fkey ON general.chat_messages IS 'Restricts reply_to_id pointers to messages within the same archive.';
+COMMENT ON CONSTRAINT chat_messages_user_same_chat_fkey ON general.chat_messages IS 'Restricts chat_user_id to participants belonging to the same archive.';
+COMMENT ON CONSTRAINT unique_message_group_idx ON ai.message_groups IS 'Unique discussion group code per archive and grouping method.';
+COMMENT ON COLUMN general.user_chats.chat_user_id IS 'Owner participant row in this archive; NULL when the owner never posted.';
+
 COMMIT;
