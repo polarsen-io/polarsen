@@ -1,39 +1,39 @@
 import functools
-from telegram import Update
-from .data import User
+from collections.abc import Awaitable, Callable
 
-from polarsen.telemetry.sentry import capture_exception
 from polarsen.logs import logs
+from polarsen.telemetry.sentry import capture_exception
+from .intl import i18n
+from .telegram import TelegramClient, TgUpdate
 
 __all__ = ("handle_errors",)
 
+type HandlerFn = Callable[[TelegramClient, TgUpdate], Awaitable[None]]
 
-def handle_errors(func):
+
+def handle_errors(func: HandlerFn) -> HandlerFn:
+    """Catch handler exceptions, report them, and notify the Telegram chat."""
+
     @functools.wraps(func)
-    async def wrapper(*args, **kwargs):
+    async def wrapper(client: TelegramClient, update: TgUpdate) -> None:
         try:
-            return await func(*args, **kwargs)
+            await func(client, update)
         except Exception as e:
-            if not args:
-                raise ValueError("Expected at least one argument for the decorated function")
-            _update_arg = args[0]
-            if not isinstance(_update_arg, Update):
-                raise ValueError("The first argument must be an instance of telegram.Update")
-
             if capture_exception is not None:
                 capture_exception(e)
             else:
-                logs.exception(f"Unhandled error in {func.__name__}", exc_info=e)
+                name = getattr(func, "__name__", repr(func))
+                logs.exception(f"Unhandled error in {name}", exc_info=e)
 
-            if not _update_arg.effective_user:
-                logs.warning("Failed to load user")
-                return None
+            chat_id = update.reply_chat_id
+            if chat_id is None:
+                logs.warning("No chat to reply to")
+                return
 
-            user = await User.load_user(_update_arg.effective_user)
-            if not _update_arg.message:
-                logs.warning("No message to reply to")
-                return None
-
-            await _update_arg.message.reply_text(user.t("error_occurred"))
+            lang = (update.effective_user.language_code if update.effective_user else None) or "en"
+            try:
+                await client.send_message(chat_id, i18n.get(lang, "error_occurred"))
+            except Exception as reply_err:
+                logs.warning(f"Failed to send error message: {reply_err}")
 
     return wrapper
