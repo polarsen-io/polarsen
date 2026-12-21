@@ -1,6 +1,7 @@
 import typing
 from dataclasses import dataclass, field
 from enum import Enum
+from http import HTTPStatus
 from typing import TypedDict
 
 import msgspec
@@ -187,10 +188,9 @@ async def download_telegram_file(
 ) -> tuple[typing.AsyncIterable[bytes], int | None]:
     try:
         resp = await session.get(url, stream=True, allow_redirects=False)
-        if resp.is_redirect:
-            raise HTTPError(f"Telegram file download redirected unexpectedly (HTTP {resp.status_code})")
+        if resp.status_code != HTTPStatus.OK:
+            raise HTTPError(f"Telegram file download failed with HTTP {resp.status_code}")
         content_length = resp.headers.get("Content-Length")
-        resp.raise_for_status()
     except niquests.RequestException as exc:
         raise HTTPError(redact_telegram_token(f"Telegram file download failed: {exc}")) from None
 

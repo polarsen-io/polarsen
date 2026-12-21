@@ -1,5 +1,6 @@
 import asyncio
 import contextlib
+import logging
 import re
 from collections.abc import Awaitable, Callable, Sequence
 from typing import Protocol, overload
@@ -24,6 +25,7 @@ __all__ = (
     "TgDocument",
     "TgFile",
     "TgMessage",
+    "TgMessageEntity",
     "TgUpdate",
     "TgUser",
     "inline_keyboard",
@@ -34,6 +36,19 @@ __all__ = (
 TELEGRAM_API_BASE = "https://api.telegram.org"
 _BOT_TOKEN_RE = re.compile(r"bot\d+(?::|%3[Aa])[A-Za-z0-9_-]+")
 _MAX_INLINE_RETRY_AFTER = 10
+_TRANSPORT_LOGGERS = (
+    "urllib3",
+    "urllib3._async.connection",
+    "urllib3._async.connectionpool",
+    "urllib3._async.poolmanager",
+    "urllib3.connection",
+    "urllib3.connectionpool",
+    "urllib3.http2.connection",
+    "urllib3.poolmanager",
+    "urllib3.response",
+    "urllib3.util.retry",
+    "niquests",
+)
 
 type ReplyMarkup = dict[str, object]
 
@@ -67,11 +82,37 @@ def redact_telegram_token(text: str, token: str | None = None) -> str:
     return cleaned
 
 
+class _TelegramTokenLogFilter(logging.Filter):
+    """Scrub Telegram bot tokens from HTTP transport log records before emission."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        message = record.getMessage()
+        redacted = redact_telegram_token(message)
+        if redacted != message:
+            record.msg = redacted
+            record.args = None
+        return True
+
+
+_LOG_FILTER = _TelegramTokenLogFilter()
+
+
+def _install_transport_log_filter() -> None:
+    for name in _TRANSPORT_LOGGERS:
+        logger = logging.getLogger(name)
+        if not any(isinstance(f, _TelegramTokenLogFilter) for f in logger.filters):
+            logger.addFilter(_LOG_FILTER)
+
+
+_install_transport_log_filter()
+
+
 class TgUser(msgspec.Struct):
     id: int
     first_name: str | None = None
     last_name: str | None = None
     language_code: str | None = None
+    username: str | None = None
 
 
 class TgChat(msgspec.Struct):
@@ -84,6 +125,12 @@ class TgDocument(msgspec.Struct):
     mime_type: str | None = None
 
 
+class TgMessageEntity(msgspec.Struct):
+    type: str
+    offset: int
+    length: int
+
+
 class TgMessage(msgspec.Struct, rename={"from_": "from"}):
     message_id: int
     chat: TgChat
@@ -91,11 +138,19 @@ class TgMessage(msgspec.Struct, rename={"from_": "from"}):
     from_: TgUser | None = None
     text: str | None = None
     document: TgDocument | None = None
+    entities: list[TgMessageEntity] | None = None
+    message_thread_id: int | None = None
+    is_topic_message: bool = False
 
     @property
     def is_accessible(self) -> bool:
         """Telegram marks inaccessible callback messages with date == 0."""
         return self.date != 0
+
+    @property
+    def reply_thread_id(self) -> int | None:
+        """Forum topic thread ID when the message belongs to a topic."""
+        return self.message_thread_id if self.is_topic_message else None
 
 
 class TgCallbackQuery(msgspec.Struct, rename={"from_": "from"}):
@@ -124,6 +179,14 @@ class TgUpdate(msgspec.Struct):
             return self.message.chat.id
         if self.callback_query is not None and self.callback_query.message is not None:
             return self.callback_query.message.chat.id
+        return None
+
+    @property
+    def reply_thread_id(self) -> int | None:
+        if self.message is not None:
+            return self.message.reply_thread_id
+        if self.callback_query is not None and self.callback_query.message is not None:
+            return self.callback_query.message.reply_thread_id
         return None
 
 
@@ -198,6 +261,7 @@ class TelegramClient:
     ) -> None:
         if not token or any(ch.isspace() or ch in "/?#" for ch in token):
             raise ValueError("Invalid Telegram bot token")
+        _install_transport_log_filter()
         self._token = token
         self._api_base = api_base.rstrip("/")
         self._base_url = f"{self._api_base}/bot{token}/"
@@ -312,6 +376,12 @@ class TelegramClient:
 
         raise TelegramError(f"Telegram {method} failed after retries")  # pragma: no cover
 
+    async def get_me(self) -> TgUser:
+        return await self._call("getMe", {}, TgUser)
+
+    async def delete_webhook(self, *, drop_pending_updates: bool = False) -> None:
+        await self._call("deleteWebhook", {"drop_pending_updates": drop_pending_updates})
+
     async def set_chat_menu_button(self, *, menu_type: str = "commands") -> None:
         await self._call("setChatMenuButton", {"menu_button": {"type": menu_type}})
 
@@ -320,11 +390,14 @@ class TelegramClient:
         *,
         offset: int | None = None,
         timeout: int = 30,
+        limit: int | None = None,
         allowed_updates: Sequence[str] | None = None,
     ) -> list[TgUpdate]:
         payload: dict[str, object] = {"timeout": timeout}
         if offset is not None:
             payload["offset"] = offset
+        if limit is not None:
+            payload["limit"] = limit
         if allowed_updates is not None:
             payload["allowed_updates"] = list(allowed_updates)
         return await self._call(
@@ -342,13 +415,33 @@ class TelegramClient:
         *,
         parse_mode: str | None = None,
         reply_markup: ReplyMarkup | None = None,
+        message_thread_id: int | None = None,
     ) -> TgMessage:
         payload: dict[str, object] = {"chat_id": chat_id, "text": text}
         if parse_mode is not None:
             payload["parse_mode"] = parse_mode
         if reply_markup is not None:
             payload["reply_markup"] = reply_markup
+        if message_thread_id is not None:
+            payload["message_thread_id"] = message_thread_id
         return await self._call("sendMessage", payload, TgMessage)
+
+    async def reply(
+        self,
+        message: TgMessage,
+        text: str,
+        *,
+        parse_mode: str | None = None,
+        reply_markup: ReplyMarkup | None = None,
+    ) -> TgMessage:
+        """Send a message to the same chat and forum topic as message."""
+        return await self.send_message(
+            message.chat.id,
+            text,
+            parse_mode=parse_mode,
+            reply_markup=reply_markup,
+            message_thread_id=message.reply_thread_id,
+        )
 
     async def answer_callback_query(self, callback_query_id: str) -> None:
         await self._call("answerCallbackQuery", {"callback_query_id": callback_query_id})
@@ -398,9 +491,11 @@ class TelegramClient:
     ) -> None:
         """Long-poll getUpdates until shutdown_event is set."""
         offset: int | None = None
+        last_sent_offset: int | None = None
         backoff = 1.0
 
         while not shutdown_event.is_set():
+            last_sent_offset = offset
             poll_task = asyncio.create_task(
                 self.get_updates(offset=offset, timeout=timeout, allowed_updates=allowed_updates)
             )
@@ -451,3 +546,7 @@ class TelegramClient:
                         capture_exception(exc)
                     else:
                         logs.exception(f"Unhandled error while processing update {update.update_id}", exc_info=exc)
+
+        if offset is not None and offset != last_sent_offset:
+            with contextlib.suppress(TelegramError):
+                await self.get_updates(offset=offset, timeout=0, limit=1, allowed_updates=allowed_updates)
