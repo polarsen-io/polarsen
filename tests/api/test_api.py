@@ -240,3 +240,37 @@ class TestUsers:
             body = resp.json()
             expected_id = users[query_key]["id"] if query_key in users else None
             assert (body["id"] if body else None) == expected_id
+
+    def test_api_key_endpoints_and_bot_flush_preserve_keys(self, client, engine):
+        """Dedicated key endpoints mutate atomically and bot bulk flushes without api_keys never overwrite them."""
+        user = gen_user(telegram_id="user-byok")
+        with engine.cursor() as cur:
+            insert_many(cur, "general.users", [user])
+        engine.commit()
+
+        assert (
+            client.put(f"/users/{user['id']}/keys/openai", json={"api_key": "sk-openai-1"}).status_code == HTTPStatus.OK
+        )
+        assert (
+            client.put(f"/users/{user['id']}/keys/mistral", json={"api_key": "sk-mistral-1"}).status_code
+            == HTTPStatus.OK
+        )
+        assert (
+            client.put(f"/users/{user['id']}/keys/openai", json={"api_key": "   "}).status_code
+            == HTTPStatus.UNPROCESSABLE_ENTITY
+        )
+        assert client.put("/users/999999/keys/openai", json={"api_key": "sk-none"}).status_code == HTTPStatus.NOT_FOUND
+
+        # Simulate bot shutdown User.save_all_users() flushing meta without api_keys
+        bulk = client.post(
+            "/users/bulk",
+            json=[{"telegram_id": user["telegram_id"], "meta": {"selected_model": "gpt-4.1"}}],
+        )
+        assert bulk.status_code == HTTPStatus.OK, bulk.text
+
+        fetched = client.get("/users", params={"telegram_id": user["telegram_id"]}).json()
+        assert fetched["api_keys"] == {"openai": "sk-openai-1", "mistral": "sk-mistral-1"}
+
+        assert client.delete(f"/users/{user['id']}/keys/openai").status_code == HTTPStatus.OK
+        fetched_after = client.get("/users", params={"telegram_id": user["telegram_id"]}).json()
+        assert fetched_after["api_keys"] == {"mistral": "sk-mistral-1"}

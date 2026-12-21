@@ -74,12 +74,11 @@ class User:
             meta["selected_chat_id"] = self.selected_chat_id
         if self.selected_model is not None:
             meta["selected_model"] = self.selected_model
-        api_keys: dict[str, str] = {k: v for k, v in self.api_keys.items()}
+        # Omit api_keys so profile/meta flushes never overwrite keys mutated outside the bot
         return {
             "telegram_id": f"user{self.telegram_id}",
             "first_name": self.first_name,
             "last_name": self.last_name,
-            "api_keys": api_keys,
             "meta": meta,
         }
 
@@ -87,6 +86,21 @@ class User:
         logs.debug(f"Saving user {self.telegram_id!r}")
         _user = await self.fetch_save_user(self.data)
         self.id = _user["id"]
+
+    async def save_api_key(self, source: AISource, api_key: str) -> None:
+        """Persist a single provider API key immediately via the dedicated key endpoint."""
+        if self.id is None:
+            await self.save()
+        if self.id is None:
+            raise ValueError("User ID is not set. Unable to save API key.")
+        async with AsyncSession() as session:
+            resp = await session.put(
+                f"{API_URI}/users/{self.id}/keys/{source}",
+                json={"api_key": api_key},
+                headers=api_headers(),
+            )
+        _check_response(resp)
+        self.api_keys[source] = api_key
 
     @staticmethod
     async def save_all_users():

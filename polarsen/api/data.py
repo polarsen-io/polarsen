@@ -1,12 +1,13 @@
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import TypedDict, NotRequired
+from typing import NotRequired, TypedDict, cast, get_args
 
 import asyncpg
 from tracktolib.pg import insert_returning
 
+from polarsen.common.utils import AISource
 from polarsen.db.chat import check_access_to_chat as check_access_to_chat
-from polarsen.db.crypto import encrypt_api_keys
+from polarsen.db.crypto import encrypt_api_keys, encrypt_secret
 from polarsen.logs import logs
 
 
@@ -90,6 +91,51 @@ class User:
             return row["username"]
         profile = " ".join(part for part in (row["first_name"], row["last_name"]) if part)
         return profile or "User"
+
+    @staticmethod
+    async def set_api_key(conn: asyncpg.Connection, user_id: int, source: AISource, raw_key: str) -> bool:
+        """Atomically encrypt and store one provider API key without touching other providers."""
+        stripped = raw_key.strip()
+        if not stripped:
+            raise ValueError("API key must not be empty")
+        encrypted = encrypt_secret(stripped)
+        row = await conn.fetchrow(
+            """
+            UPDATE general.users
+            SET api_keys = COALESCE(api_keys, '{}'::jsonb) || jsonb_build_object($2::text, $3::text)
+            WHERE id = $1
+            RETURNING id
+            """,
+            user_id,
+            source,
+            encrypted,
+        )
+        return row is not None
+
+    @staticmethod
+    async def delete_api_key(conn: asyncpg.Connection, user_id: int, source: AISource) -> bool:
+        """Atomically remove one provider API key without touching other providers."""
+        row = await conn.fetchrow(
+            """
+            UPDATE general.users
+            SET api_keys = COALESCE(api_keys, '{}'::jsonb) - $2::text
+            WHERE id = $1
+            RETURNING id
+            """,
+            user_id,
+            source,
+        )
+        return row is not None
+
+    @staticmethod
+    async def list_api_key_sources(conn: asyncpg.Connection, user_id: int) -> dict[AISource, bool]:
+        """Return status-only presence map for each supported provider without decrypting secrets."""
+        raw_keys = await conn.fetchval("SELECT api_keys FROM general.users WHERE id = $1", user_id)
+        mapping = raw_keys if isinstance(raw_keys, Mapping) else {}
+        return {
+            source: isinstance(mapping.get(source), str) and bool(mapping[source].strip())
+            for source in cast(tuple[AISource, ...], get_args(AISource))
+        }
 
 
 @dataclass

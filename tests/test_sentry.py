@@ -41,6 +41,11 @@ ASK_URL = "http://api:5050/chats/1/ask?api_key=sk-secret&question=hello"
             },
             id="telegram-token-breadcrumb",
         ),
+        pytest.param(
+            {"breadcrumbs": {"values": [{"message": "Auth failed for pls_abcdefghijklmnopqrstuvwxyz123456"}]}},
+            {"breadcrumbs": {"values": [{"message": "Auth failed for pls_<redacted>"}]}},
+            id="pat-breadcrumb",
+        ),
         pytest.param({"message": "boom"}, {"message": "boom"}, id="no-request"),
     ],
 )

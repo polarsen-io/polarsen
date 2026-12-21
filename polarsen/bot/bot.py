@@ -67,11 +67,11 @@ async def handle_message(client: TelegramClient, update: TgUpdate) -> None:
     msg = message.text
 
     if user.state == UserState.AWAITING_API_KEY:
-        if not msg:
+        if not msg or not msg.strip():
             await client.reply(message, user.t("api_key_empty_error"))
             return
         logs.debug(f"User {user.id} is setting API key for {user.selected_model_source} ")
-        user.api_keys[user.selected_model_source] = msg
+        await user.save_api_key(user.selected_model_source, msg.strip())
         user.state = UserState.NORMAL
         await client.reply(message, user.t("api_key_saved").format(source=user.selected_model_source.title()))
         return

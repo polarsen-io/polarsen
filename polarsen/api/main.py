@@ -13,6 +13,7 @@ from tracktolib.utils import BytesBuffer
 
 from polarsen import env
 from polarsen.common.chat import ChatSession
+from polarsen.common.utils import AISource
 from polarsen.db import ChatUpload as ChatUploadDB
 from polarsen.db.crypto import get_fernet
 from polarsen.logs import logs
@@ -20,7 +21,7 @@ from polarsen.s3_utils import s3_delete_object, s3_file_upload
 from polarsen.utils import compute_md5
 from .data import Question as QuestionDB, User as UserDB, check_access_to_chat
 from .dependencies import connect_pg, get_client, get_conn, get_s3_client, require_internal_api_token
-from .models import AIModel, AskQuestion, ChatType, ChatUpload, EmbeddingResult, NewUser, Status, User
+from .models import AIModel, ApiKeyPayload, AskQuestion, ChatType, ChatUpload, EmbeddingResult, NewUser, Status, User
 from .utils import APIException, ErrorCode, get_user
 
 
@@ -91,6 +92,32 @@ async def _create_users(users: list[NewUser], conn=Depends(get_conn)) -> Status:
                 api_keys=user.api_keys,
             )
     return Status(status="ok", message=f"Created {len(users)} users successfully.")
+
+
+@internal.put("/users/{user_id}/keys/{source}", tags=[USER_TAG])
+async def _set_user_api_key(user_id: int, source: AISource, body: ApiKeyPayload, conn=Depends(get_conn)) -> Status:
+    """Atomically set one encrypted BYOK provider key for a user."""
+    updated = await UserDB.set_api_key(conn, user_id=user_id, source=source, raw_key=body.api_key)
+    if not updated:
+        raise APIException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            reason=f"User {user_id} not found",
+            error_code=ErrorCode.not_found,
+        )
+    return Status(status="ok", message=f"Updated API key for {source}")
+
+
+@internal.delete("/users/{user_id}/keys/{source}", tags=[USER_TAG])
+async def _delete_user_api_key(user_id: int, source: AISource, conn=Depends(get_conn)) -> Status:
+    """Atomically delete one BYOK provider key for a user."""
+    updated = await UserDB.delete_api_key(conn, user_id=user_id, source=source)
+    if not updated:
+        raise APIException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            reason=f"User {user_id} not found",
+            error_code=ErrorCode.not_found,
+        )
+    return Status(status="ok", message=f"Deleted API key for {source}")
 
 
 @internal.get("/users", tags=[USER_TAG])

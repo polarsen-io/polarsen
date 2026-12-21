@@ -1,3 +1,4 @@
+from collections.abc import Callable, Coroutine
 import hmac
 import json
 from contextlib import asynccontextmanager
@@ -8,10 +9,22 @@ from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from polarsen import env
+from polarsen.db.chat import check_access_to_chat
+from polarsen.db.tokens import AuthenticatedToken, TokenScope, verify_user_token
 from polarsen.logs import logs
 from polarsen.s3_utils import get_s3_client as _get_s3_client
 
-__all__ = ("connect_pg", "get_client", "get_conn", "get_s3_client", "init_connection", "require_internal_api_token")
+__all__ = (
+    "check_token_chat_access",
+    "connect_pg",
+    "get_client",
+    "get_conn",
+    "get_s3_client",
+    "init_connection",
+    "require_internal_api_token",
+    "require_scope",
+    "require_user_token",
+)
 
 
 async def init_connection(conn: asyncpg.Connection):
@@ -87,3 +100,45 @@ async def require_internal_api_token(credentials: HTTPAuthorizationCredentials |
             detail="Missing or invalid internal API token",
             headers={"WWW-Authenticate": "Bearer"},
         )
+
+
+async def require_user_token(
+    credentials: HTTPAuthorizationCredentials | None = Depends(_bearer),
+    conn: asyncpg.Connection = Depends(get_conn),
+) -> AuthenticatedToken:
+    """Authenticate a user-scoped Bearer personal API token (pls_...)."""
+    if credentials is None:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Missing personal API token",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    auth = await verify_user_token(conn, credentials.credentials)
+    if auth is None:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid, expired, or revoked personal API token",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    return auth
+
+
+def require_scope(scope: TokenScope) -> Callable[..., Coroutine[object, object, AuthenticatedToken]]:
+    """Return a FastAPI dependency enforcing that the caller's PAT grants scope."""
+
+    async def _dependency(auth: AuthenticatedToken = Depends(require_user_token)) -> AuthenticatedToken:
+        if not auth.has_scope(scope):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"Token missing required scope {scope!r}",
+            )
+        return auth
+
+    return _dependency
+
+
+async def check_token_chat_access(conn: asyncpg.Connection, auth: AuthenticatedToken, chat_id: int) -> bool:
+    """Return whether auth's chat allowlist and archive ownership both permit access to chat_id."""
+    if not auth.allows_chat(chat_id):
+        return False
+    return await check_access_to_chat(conn, chat_id=chat_id, user_id=auth.user_id)
