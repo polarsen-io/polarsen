@@ -17,7 +17,7 @@ RUN --mount=type=cache,target=/root/.cache/uv,id=uv-${PROJECT_MODE} \
     uv sync --locked --no-install-project --no-dev ${UV_PARAMS}
 
 # Copy project files
-ADD pyproject.toml uv.lock ./
+COPY pyproject.toml uv.lock ./
 
 # Install the project to system Python
 RUN --mount=type=cache,target=/root/.cache/uv \
@@ -37,7 +37,8 @@ RUN addgroup user && \
 COPY --from=builder /usr/local/lib/python3.13/site-packages/ /usr/local/lib/python3.13/site-packages/
 COPY --from=builder /usr/local/bin/ /usr/local/bin/
 
-ADD polarsen/ polarsen/
+WORKDIR /
+COPY polarsen/ polarsen/
 
 USER user
 
