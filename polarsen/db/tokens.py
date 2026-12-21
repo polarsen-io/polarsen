@@ -89,7 +89,7 @@ def parse_scopes(scopes: Iterable[str]) -> tuple[TokenScope, ...]:
         if scope not in VALID_TOKEN_SCOPES:
             allowed = ", ".join(sorted(VALID_TOKEN_SCOPES))
             raise ValueError(f"Invalid scope {raw!r}; expected one of: {allowed}")
-        normalized.add(cast(TokenScope, scope))
+        normalized.add(scope)
     if not normalized:
         raise ValueError("At least one token scope must be provided")
     return tuple(sorted(normalized))
