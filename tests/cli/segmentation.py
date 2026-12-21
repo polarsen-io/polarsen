@@ -104,3 +104,45 @@ def test_segmentation_listener_isolates_bad_token_and_redacts_key(loop, engine, 
     assert rows[0]["meta"]["error_message"] == "InvalidToken"
     assert "sk-secret-value" not in rows[1]["meta"]["error_message"]
     assert "[REDACTED]" in rows[1]["meta"]["error_message"]
+
+
+@pytest.mark.parametrize(
+    "max_retries,base_delay,passes,expected_calls,expected_status,expected_attempts",
+    [
+        pytest.param(2, 0, [True, True, False], 2, "failed", 2, id="stops-after-budget"),
+        pytest.param(5, 3600, [True, False], 1, "error", 1, id="waits-for-backoff"),
+    ],
+)
+def test_segmentation_retry_policy(
+    loop, engine, monkeypatch, max_retries, base_delay, passes, expected_calls, expected_status, expected_attempts
+):
+    user = gen_user(api_keys=encrypt_api_keys({"gemini": "1234"}))
+    chat = gen_chat(created_by=user["id"])
+    with engine.cursor() as cur:
+        insert_many(cur, "general.users", [user])
+        insert_many(cur, "general.chats", [chat])
+    engine.commit()
+
+    mock_fn = unittest.mock.AsyncMock(side_effect=RuntimeError("boom"))
+    monkeypatch.setattr("polarsen.cli.listener.v2.run_group_messages", mock_fn)
+    monkeypatch.setattr("polarsen.cli.listener.env.MAX_INGESTION_RETRIES", max_retries)
+    monkeypatch.setattr("polarsen.cli.listener.env.INGESTION_RETRY_BASE_DELAY", base_delay)
+    monkeypatch.setattr("polarsen.cli.listener.env.INGESTION_RETRY_MAX_DELAY", base_delay)
+
+    from polarsen.cli.listener import process_chat_groups_worker
+    from polarsen.pg import get_pool
+
+    async def _run_once():
+        async with get_pool(PG_URL) as pool:
+            await process_chat_groups_worker(
+                pool=pool, worker_id=0, params={"model_name": "gemini"}, sleep_no_data=0, run_forever=False
+            )
+
+    for expect_error in passes:
+        with pytest.raises(RuntimeError) if expect_error else nullcontext():
+            loop.run_until_complete(_run_once())
+
+    chats = fetch_all(engine, "SELECT meta FROM general.chats ORDER BY id")
+    assert mock_fn.await_count == expected_calls
+    assert chats[0]["meta"]["status"] == expected_status
+    assert chats[0]["meta"].get("attempts") == expected_attempts

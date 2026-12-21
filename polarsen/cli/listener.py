@@ -98,7 +98,8 @@ async def _get_chats_not_grouped(
         SELECT mg.id, mg.created_by, NULLIF(BTRIM(u.api_keys ->> $2), '') AS api_key, u.id AS user_id
         FROM general.chats mg
                  LEFT JOIN general.users u ON u.id = mg.created_by
-        WHERE (mg.meta ->> 'status' IS NULL OR mg.meta ->> 'status' NOT IN ('processing', 'done', 'error'))
+        WHERE (mg.meta ->> 'status' IS NULL OR mg.meta ->> 'status' NOT IN ('processing', 'done', 'failed'))
+          AND COALESCE((mg.meta ->> 'retry_after')::timestamptz, '-infinity') <= now()
           AND CASE WHEN $3 THEN NULLIF(BTRIM(u.api_keys ->> $2), '') IS NOT NULL ELSE TRUE END
         ORDER BY mg.id
             FOR UPDATE OF mg SKIP LOCKED
@@ -178,7 +179,21 @@ async def process_chat_groups_worker(
                     except Exception as e:
                         safe_err = _redact_secret(str(e) or type(e).__name__, _api_key)
                         worker_log.error(f"Error processing chat {_chat_id}: {safe_err}")
-                        await DbChat.set_processing_error(conn, [_chat_id], message=safe_err)
+                        _results = await DbChat.set_processing_error(
+                            conn,
+                            [_chat_id],
+                            message=safe_err,
+                            max_retries=env.MAX_INGESTION_RETRIES,
+                            base_delay=env.INGESTION_RETRY_BASE_DELAY,
+                            max_delay=env.INGESTION_RETRY_MAX_DELAY,
+                        )
+                        for _result in _results:
+                            if _result["status"] == "failed":
+                                worker_log.warning(
+                                    f"Chat {_result['id']} ({_result['internal_code']}) failed "
+                                    f"{_result['attempts']} times, giving up "
+                                    f"(MAX_INGESTION_RETRIES={env.MAX_INGESTION_RETRIES})"
+                                )
                         _processing_ids.remove(_chat_id)
                         if not run_forever:
                             raise e

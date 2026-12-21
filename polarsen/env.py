@@ -81,6 +81,11 @@ GROK_API_KEY = os.environ.get("GROK_API_KEY")
 # Self-Hosted OpenAI
 SCALEWAY_API_KEY = os.environ.get("SCALEWAY_API_KEY")
 
+# Chat ingestion
+MAX_INGESTION_RETRIES = int(os.getenv("MAX_INGESTION_RETRIES", "5"))
+INGESTION_RETRY_BASE_DELAY = float(os.getenv("INGESTION_RETRY_BASE_DELAY", "30"))
+INGESTION_RETRY_MAX_DELAY = float(os.getenv("INGESTION_RETRY_MAX_DELAY", "3600"))
+
 # API
 
 # /chats/upload reads the export to find its target chat, so cap the body it
