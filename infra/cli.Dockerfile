@@ -23,7 +23,7 @@ RUN --mount=type=cache,target=/root/.cache/uv,id=uv-${PROJECT_MODE} \
     uv sync --locked --no-install-project --no-dev ${UV_PARAMS}
 
 # Copy project files
-ADD pyproject.toml uv.lock ./
+COPY pyproject.toml uv.lock ./
 
 # Install the project to system Python
 RUN --mount=type=cache,target=/root/.cache/uv \
@@ -54,8 +54,9 @@ COPY --from=pg /usr/local/bin/dropdb /usr/local/bin/dropdb
 COPY --from=pg /usr/local/bin/createdb /usr/local/bin/createdb
 COPY --from=pg /usr/local/lib/libpq.* /usr/local/lib/
 
-ADD polarsen/ polarsen/
-ADD sql/ sql/
+WORKDIR /
+COPY polarsen/ polarsen/
+COPY sql/ sql/
 
 USER user
 

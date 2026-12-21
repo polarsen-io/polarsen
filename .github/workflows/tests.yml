@@ -12,6 +12,12 @@ jobs:
         - name: Checkout
           uses: actions/checkout@v5
 
+        - name: Run hadolint
+          uses: hadolint/hadolint-action@06be81baf89a55ffd0e24b8f04a4185738dd3387 # v3.5.0
+          with:
+            dockerfile: "*Dockerfile"
+            recursive: true
+
         - name: Setup UV
           uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
           with:
@@ -26,6 +32,9 @@ jobs:
 
         - name: Set up Docker Buildx
           uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+
+        - name: Run BuildKit checks
+          run: for f in infra/*.Dockerfile; do docker buildx build --check -f "$f" .; done
 
         - name: Run tests
           run: |
