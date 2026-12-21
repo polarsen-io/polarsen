@@ -63,8 +63,17 @@ def init_sentry():
         sentry_sdk.init(
             dsn=os.getenv("SENTRY_DSN"),
             # No user data: API keys and chat content live in locals, bodies and query strings
-            send_default_pii=False,
-            include_local_variables=False,
+            data_collection={
+                "user_info": False,
+                "cookies": {"mode": "off"},
+                "http_headers": {"request": {"mode": "off"}},
+                "url_query_params": {"mode": "off"},
+                "http_bodies": [],
+                "stack_frame_variables": False,
+                "gen_ai": {"inputs": False, "outputs": False},
+                "mcp": {"inputs": False, "outputs": False},
+                "database_query_data": False,
+            },
             max_request_body_size="never",
             before_send=scrub_event,
             before_breadcrumb=scrub_breadcrumb,
