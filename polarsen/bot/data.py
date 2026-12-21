@@ -119,11 +119,13 @@ class User:
         self.id = data.get("id")
         self.first_name = data.get("first_name")
         self.last_name = data.get("last_name")
-        self.selected_chat_id = meta.get("selected_chat_id")
         self.selected_model = meta.get("selected_model")
         self.api_keys = {k: v for k, v in (data.get("api_keys") or {}).items() if is_valid_source(k)}
         self.chats = data.get("chats", [])
         self.uploads = data.get("uploads", [])
+        selected_chat_id = meta.get("selected_chat_id")
+        valid_chat_ids = {chat["id"] for chat in self.chats}
+        self.selected_chat_id = selected_chat_id if selected_chat_id in valid_chat_ids else None
 
     def t(self, key: str, *args, **kwargs) -> str:
         return i18n.get(self.lang_code, key, *args, **kwargs)

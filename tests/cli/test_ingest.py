@@ -146,7 +146,7 @@ def test_process_uploads_isolates_duplicate_telegram_groups_across_owners(
 def test_process_uploads_reimport_for_same_owner_appends_and_links_replies(
     engine, minio_client: Minio, upload_bucket, loop, aengine
 ):
-    """Re-importing a newer export for the same owner reuses the archive and links replies to earlier messages."""
+    """Re-importing for the same owner resolves out-of-order replies and breaks reply cycles."""
     import niquests
     from polarsen.cli.ingest import process_uploads
     from polarsen.s3_utils import get_s3_client
@@ -156,19 +156,58 @@ def test_process_uploads_reimport_for_same_owner_appends_and_links_replies(
     group_v1 = gen_telegram_group()
     group_v2 = copy.deepcopy(group_v1)
     first_msg_id = group_v1["messages"][0]["id"]
-    new_msg_id = Fake.id()
+    late_parent_id = Fake.id()
+    early_child_id = Fake.id()
+    cycle_a_id = Fake.id()
+    cycle_b_id = Fake.id()
+    # Child arrives in upload 1 before its parent arrives in upload 2; cycle A <-> B arrives in upload 2
+    group_v1["messages"].append(
+        {
+            "id": early_child_id,
+            "type": "message",
+            "date": "2022-01-31T12:00:00",
+            "date_unixtime": "1643630400",
+            "from": group_v1["messages"][0]["from"],
+            "from_id": group_v1["messages"][0]["from_id"],
+            "reply_to_message_id": late_parent_id,
+            "text": "child before parent",
+            "text_entities": [{"type": "plain", "text": "child before parent"}],
+        }
+    )
     group_v2["messages"] = [
         {
-            "id": new_msg_id,
+            "id": late_parent_id,
             "type": "message",
             "date": "2022-02-01T12:00:00",
             "date_unixtime": "1643716800",
             "from": group_v1["messages"][0]["from"],
             "from_id": group_v1["messages"][0]["from_id"],
             "reply_to_message_id": first_msg_id,
-            "text": "follow-up after reimport",
-            "text_entities": [{"type": "plain", "text": "follow-up after reimport"}],
-        }
+            "text": "late parent",
+            "text_entities": [{"type": "plain", "text": "late parent"}],
+        },
+        {
+            "id": cycle_a_id,
+            "type": "message",
+            "date": "2022-02-01T12:01:00",
+            "date_unixtime": "1643716860",
+            "from": group_v1["messages"][0]["from"],
+            "from_id": group_v1["messages"][0]["from_id"],
+            "reply_to_message_id": cycle_b_id,
+            "text": "cycle a",
+            "text_entities": [{"type": "plain", "text": "cycle a"}],
+        },
+        {
+            "id": cycle_b_id,
+            "type": "message",
+            "date": "2022-02-01T12:02:00",
+            "date_unixtime": "1643716920",
+            "from": group_v1["messages"][0]["from"],
+            "from_id": group_v1["messages"][0]["from_id"],
+            "reply_to_message_id": cycle_a_id,
+            "text": "cycle b",
+            "text_entities": [{"type": "plain", "text": "cycle b"}],
+        },
     ]
 
     u1 = gen_chat_upload(user_id=owner["id"], chat_type_id=chat_types["telegram"]["id"])
@@ -198,8 +237,50 @@ def test_process_uploads_reimport_for_same_owner_appends_and_links_replies(
             engine, "SELECT id, internal_code, reply_to_id FROM general.chat_messages WHERE chat_id = %s", cid
         )
     }
-    assert len(msgs) == 4
-    assert msgs[str(new_msg_id)]["reply_to_id"] == msgs[str(first_msg_id)]["id"]
+    assert len(msgs) == 7
+    assert msgs[str(late_parent_id)]["reply_to_id"] == msgs[str(first_msg_id)]["id"]
+    assert msgs[str(early_child_id)]["reply_to_id"] == msgs[str(late_parent_id)]["id"]
+    assert msgs[str(cycle_a_id)]["reply_to_id"] is None and msgs[str(cycle_b_id)]["reply_to_id"] is None
+
+
+def test_reimport_after_quarantine_creates_fresh_archive(engine, minio_client: Minio, upload_bucket, loop, aengine):
+    """Owner of a quarantined archive can re-upload the same export bytes into a new clean archive."""
+    import niquests
+    from polarsen.cli.ingest import process_uploads
+    from polarsen.s3_utils import get_s3_client
+    from tests.data.db import gen_chat
+
+    chat_types = load_chat_types(engine, as_dict=True)
+    owner = gen_user(telegram_id=f"user{Fake.id()}")
+    group = gen_telegram_group()
+    quarantined = gen_chat(created_by=owner["id"], quarantined=True)
+    quarantined["internal_code"] = str(group["id"])
+    old_upload = gen_chat_upload(
+        user_id=owner["id"], chat_type_id=chat_types["telegram"]["id"], chat_id=quarantined["id"]
+    )
+    old_upload["processed_at"] = dt.datetime(2024, 1, 1, 10, 0, 0)
+    new_upload = gen_chat_upload(user_id=owner["id"], chat_type_id=chat_types["telegram"]["id"])
+    new_upload["md5"] = old_upload["md5"]
+
+    with engine.cursor() as cur:
+        insert_many(cur, "general.users", [owner])
+        insert_many(cur, "general.chats", [quarantined])
+        insert_many(
+            cur, "general.chat_uploads", [{**old_upload, "superseded": True}, {**new_upload, "superseded": False}]
+        )
+    engine.commit()
+    _put_json(minio_client, upload_bucket, new_upload["file_path"], group)
+
+    async def run():
+        async with niquests.AsyncSession() as session:
+            with get_s3_client() as s3:
+                async with aengine.transaction():
+                    return await process_uploads(session, aengine, s3)
+
+    chat_ids = loop.run_until_complete(run())
+    assert len(chat_ids) == 1 and chat_ids[0] != quarantined["id"]
+    rows = fetch_all(engine, "SELECT id, quarantined FROM general.chats WHERE created_by = %s ORDER BY id", owner["id"])
+    assert {r["id"]: r["quarantined"] for r in rows} == {quarantined["id"]: True, chat_ids[0]: False}
 
 
 @pytest.mark.parametrize(

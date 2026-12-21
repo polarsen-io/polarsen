@@ -23,9 +23,16 @@ __all__ = (
 
 
 async def check_access_to_chat(conn: asyncpg.Connection, chat_id: int, user_id: int) -> bool:
-    """Check whether user_id owns the chat archive."""
+    """Check whether user_id owns the non-quarantined chat archive."""
     result = await conn.fetchval(
-        "SELECT EXISTS (SELECT 1 FROM general.chats WHERE id = $2 AND created_by = $1)",
+        """
+        SELECT EXISTS (
+            SELECT 1 FROM general.chats
+            WHERE id = $2
+              AND created_by = $1
+              AND NOT quarantined
+        )
+        """,
         user_id,
         chat_id,
     )
@@ -94,7 +101,7 @@ class DbChat(TableID):
             conn,
             "general.chats",
             [m.data for m in chats],
-            on_conflict=PGConflictQuery(keys=["created_by", "chat_type_id", "internal_code"]),
+            on_conflict=PGConflictQuery(keys=["created_by", "chat_type_id", "internal_code"], where="NOT quarantined"),
         )
 
     @staticmethod
@@ -105,18 +112,18 @@ class DbChat(TableID):
         created_by: int,
         chat_type_id: int = CHAT_SOURCE_MAPPING["telegram"],
     ) -> dict[str, int]:
-        """Return mapping of internal_code to chat ID for one owner and chat source."""
+        """Return mapping of internal_code to active chat ID for one owner and chat source."""
         query = (
             "SELECT id, internal_code FROM general.chats "
-            "WHERE created_by = $1 AND chat_type_id = $2 AND internal_code = ANY($3)"
+            "WHERE created_by = $1 AND chat_type_id = $2 AND internal_code = ANY($3) AND NOT quarantined"
         )
         _data = await conn.fetch(query, created_by, chat_type_id, internal_codes)
         return {x["internal_code"]: x["id"] for x in _data}
 
     @staticmethod
     async def get_user_ids(conn: asyncpg.Connection, chat_ids: list[int]) -> dict[int, int]:
-        """Given a list of chat IDs, return a mapping of chat ID to owner user ID."""
-        query = "SELECT id, created_by FROM general.chats WHERE id = ANY($1)"
+        """Given a list of active chat IDs, return a mapping of chat ID to owner user ID."""
+        query = "SELECT id, created_by FROM general.chats WHERE id = ANY($1) AND NOT quarantined"
         _data = await conn.fetch(query, chat_ids)
         return {x["id"]: x["created_by"] for x in _data}
 
@@ -211,6 +218,7 @@ class DBChatMessage(TableID):
     internal_code: str
     message: str
     reply_to_id: int | None = None
+    reply_to_internal_code: str | None = None
 
     @property
     def data(self):
@@ -303,6 +311,11 @@ class TelegramMessage:
             raise e
 
     def to_db_message(self, chat_id: int, chat_user_id: int, reply_to_chat_id: int | None = None) -> DBChatMessage:
+        reply_code = (
+            str(self.reply_to_message_id)
+            if self.reply_to_message_id is not None and self.reply_to_message_id != self.message_id
+            else None
+        )
         return DBChatMessage(
             chat_id=chat_id,
             internal_code=str(self.message_id),
@@ -310,6 +323,7 @@ class TelegramMessage:
             message=self.text,
             chat_user_id=chat_user_id,
             reply_to_id=reply_to_chat_id,
+            reply_to_internal_code=reply_code,
         )
 
     def to_db_user(self, chat_id: int) -> DBChatUser:
@@ -407,31 +421,43 @@ class TelegramGroup:
         logs.info(f"Saving {len(all_messages)} chat messages")
         await DBChatMessage.bulk_save(conn, all_messages)
 
-        reply_pairs = [
-            (str(m.message_id), str(m.reply_to_message_id))
-            for m in self.messages
-            if m is not None and m.reply_to_message_id is not None and m.reply_to_message_id != m.message_id
-        ]
-        if reply_pairs:
-            child_codes, parent_codes = zip(*reply_pairs, strict=True)
-            logs.info(f"Linking {len(reply_pairs)} reply chat messages")
-            await conn.execute(
-                """
-                UPDATE general.chat_messages child
-                SET reply_to_id = parent.id
-                FROM unnest($2::text[], $3::text[]) AS link(child_code, parent_code)
-                JOIN general.chat_messages parent
-                    ON parent.chat_id = $1
-                   AND parent.internal_code = link.parent_code
-                WHERE child.chat_id = $1
-                  AND child.internal_code = link.child_code
-                  AND child.reply_to_id IS NULL
-                  AND parent.id <> child.id
-                """,
-                chat_id,
-                list(child_codes),
-                list(parent_codes),
+        # Resolve any pending reply links in this archive (including out-of-order parent arrivals)
+        await conn.execute(
+            """
+            UPDATE general.chat_messages child
+            SET reply_to_id = parent.id
+            FROM general.chat_messages parent
+            WHERE child.chat_id = $1
+              AND child.reply_to_id IS NULL
+              AND child.reply_to_internal_code IS NOT NULL
+              AND parent.chat_id = $1
+              AND parent.internal_code = child.reply_to_internal_code
+              AND parent.id <> child.id
+            """,
+            chat_id,
+        )
+        # Break any multi-message reply cycles within this archive so recursive thread views stay complete
+        await conn.execute(
+            """
+            WITH RECURSIVE walk(start_id, curr_id, hit_start, path) AS (
+                SELECT id, reply_to_id, FALSE, ARRAY[id]
+                FROM general.chat_messages
+                WHERE chat_id = $1 AND reply_to_id IS NOT NULL
+                UNION ALL
+                SELECT w.start_id, m.reply_to_id, m.reply_to_id = w.start_id, w.path || m.id
+                FROM walk w
+                JOIN general.chat_messages m
+                    ON m.chat_id = $1 AND m.id = w.curr_id AND m.reply_to_id IS NOT NULL
+                WHERE NOT w.hit_start AND NOT (m.id = ANY(w.path))
             )
+            UPDATE general.chat_messages
+            SET reply_to_id = NULL,
+                reply_to_internal_code = NULL
+            WHERE chat_id = $1
+              AND id IN (SELECT start_id FROM walk WHERE hit_start)
+            """,
+            chat_id,
+        )
 
         return chat_id
 

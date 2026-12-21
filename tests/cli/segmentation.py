@@ -10,9 +10,9 @@ from tests.conftest import PG_URL
 from tests.data.db import gen_chat, gen_user
 
 
-def _insert_chats(engine: psycopg.Connection, chat_meta: dict | None = None):
+def _insert_chats(engine: psycopg.Connection, chat_meta: dict | None = None, quarantined: bool = False):
     users = [gen_user(api_keys={"gemini": "   "}), gen_user(api_keys=encrypt_api_keys({"gemini": "1234"}))]
-    chats = [gen_chat(created_by=u["id"], meta=chat_meta) for u in users]
+    chats = [gen_chat(created_by=u["id"], meta=chat_meta, quarantined=quarantined) for u in users]
     with engine.cursor() as cur:
         insert_many(cur, "general.users", users)
         insert_many(cur, "general.chats", chats)
@@ -20,22 +20,23 @@ def _insert_chats(engine: psycopg.Connection, chat_meta: dict | None = None):
 
 
 @pytest.mark.parametrize(
-    "seed,chat_meta,only_with_keys,error,expected_calls,expected_statuses",
+    "seed,chat_meta,quarantined,only_with_keys,error,expected_calls,expected_statuses",
     [
-        pytest.param(False, None, True, None, 0, [], id="no-data"),
-        pytest.param(True, None, True, None, 1, [None, "done"], id="only-with-keys"),
-        pytest.param(True, None, False, None, 2, ["done", "done"], id="all-chats"),
+        pytest.param(False, None, False, True, None, 0, [], id="no-data"),
+        pytest.param(True, None, False, True, None, 1, [None, "done"], id="only-with-keys"),
+        pytest.param(True, None, False, False, None, 2, ["done", "done"], id="all-chats"),
         pytest.param(
-            True, {"status": "processing"}, False, None, 0, ["processing", "processing"], id="processing-ignored"
+            True, {"status": "processing"}, False, False, None, 0, ["processing", "processing"], id="processing-ignored"
         ),
-        pytest.param(True, None, False, RuntimeError("boom"), 1, ["error", None], id="error-recorded"),
+        pytest.param(True, None, True, False, None, 0, [None, None], id="quarantined-ignored"),
+        pytest.param(True, None, False, False, RuntimeError("boom"), 1, ["error", None], id="error-recorded"),
     ],
 )
 def test_segmentation_listener(
-    loop, engine, monkeypatch, seed, chat_meta, only_with_keys, error, expected_calls, expected_statuses
+    loop, engine, monkeypatch, seed, chat_meta, quarantined, only_with_keys, error, expected_calls, expected_statuses
 ):
     if seed:
-        _insert_chats(engine, chat_meta=chat_meta)
+        _insert_chats(engine, chat_meta=chat_meta, quarantined=quarantined)
 
     mock_fn = unittest.mock.AsyncMock(side_effect=error)
     monkeypatch.setattr("polarsen.cli.listener.v2.run_group_messages", mock_fn)

@@ -98,7 +98,8 @@ async def _get_chats_not_grouped(
         SELECT mg.id, mg.created_by, NULLIF(BTRIM(u.api_keys ->> $2), '') AS api_key, u.id AS user_id
         FROM general.chats mg
                  LEFT JOIN general.users u ON u.id = mg.created_by
-        WHERE (mg.meta ->> 'status' IS NULL OR mg.meta ->> 'status' NOT IN ('processing', 'done', 'failed'))
+        WHERE NOT mg.quarantined
+          AND (mg.meta ->> 'status' IS NULL OR mg.meta ->> 'status' NOT IN ('processing', 'done', 'failed'))
           AND COALESCE((mg.meta ->> 'retry_after')::timestamptz, '-infinity') <= now()
           AND CASE WHEN $3 THEN NULLIF(BTRIM(u.api_keys ->> $2), '') IS NOT NULL ELSE TRUE END
         ORDER BY mg.id
@@ -222,12 +223,14 @@ async def _get_groups_not_embedded(conn: asyncpg.Connection, limit: int = 1) -> 
         LEFT JOIN LATERAL (
             SELECT COALESCE(ARRAY_AGG(cm.message ORDER BY cm.sent_at), '{}'::text[]) AS messages
             FROM ai.message_group_chats m
-                     LEFT JOIN general.chat_messages cm ON cm.id = m.msg_id
+                     JOIN general.chat_messages cm ON cm.id = m.msg_id AND cm.chat_id = mg.chat_id
             WHERE m.group_id = mg.id
+              AND m.chat_id = mg.chat_id
               AND cm.message <> ''
             ) msg ON TRUE
               -- Ignoring groups currently processing or that exhausted their retries
         WHERE COALESCE(mg.meta ->> 'embeddings_status', '') NOT IN ('processing', 'failed')
+             AND NOT COALESCE(c.quarantined, FALSE)
              AND COALESCE((mg.meta ->> 'retry_after')::timestamptz, '-infinity') <= now()
              -- Only groups without embeddings yet
              AND cge.id IS NULL

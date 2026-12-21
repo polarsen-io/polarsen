@@ -47,10 +47,11 @@ async def get_groups(
             FROM ai.message_groups g
                      LEFT JOIN general.chats c ON c.id = g.chat_id
                      LEFT JOIN LATERAL (
-                SELECT ARRAY_AGG(cm.message ORDER BY cm.sent_at) AS messages
+                SELECT COALESCE(ARRAY_AGG(cm.message ORDER BY cm.sent_at), '{}'::text[]) AS messages
                 FROM ai.message_group_chats m
-                         LEFT JOIN general.chat_messages cm ON cm.id = m.msg_id
+                         JOIN general.chat_messages cm ON cm.id = m.msg_id AND cm.chat_id = g.chat_id
                 WHERE m.group_id = g.id
+                  AND m.chat_id = g.chat_id
                   AND cm.message <> ''
                 ) msg ON TRUE
                      LEFT JOIN ai.mistral_group_embeddings e ON e.group_id = g.id
@@ -58,6 +59,7 @@ async def get_groups(
               AND ($2::DATE[] IS NULL OR (g.meta ->> 'day')::DATE = ANY ($2))
               AND ($3::DATE IS NULL OR (g.meta ->> 'day')::DATE >= $3)
               AND g.chat_id = $4
+              AND NOT COALESCE(c.quarantined, FALSE)
             ORDER BY g.meta ->> 'day'
             """
     data = await conn.fetch(query, force, days, from_date, chat_id)
