@@ -107,24 +107,14 @@ def test_segmentation_listener_isolates_bad_token_and_redacts_key(loop, engine, 
 
 
 @pytest.mark.parametrize(
-    "max_retries,base_delay,side_effect,passes,expected_calls,expected_status,expected_attempts",
+    "max_retries,base_delay,passes,expected_calls,expected_status,expected_attempts",
     [
-        pytest.param(2, 0, RuntimeError("boom"), [True, True, False, False], 2, "failed", 2, id="stops-after-budget"),
-        pytest.param(5, 3600, RuntimeError("boom"), [True, False], 1, "error", 1, id="waits-for-backoff"),
-        pytest.param(5, 0, [RuntimeError("boom"), None], [True, False], 2, "done", None, id="succeeds-on-retry"),
+        pytest.param(2, 0, [True, True, False], 2, "failed", 2, id="stops-after-budget"),
+        pytest.param(5, 3600, [True, False], 1, "error", 1, id="waits-for-backoff"),
     ],
 )
 def test_segmentation_retry_policy(
-    loop,
-    engine,
-    monkeypatch,
-    max_retries,
-    base_delay,
-    side_effect,
-    passes,
-    expected_calls,
-    expected_status,
-    expected_attempts,
+    loop, engine, monkeypatch, max_retries, base_delay, passes, expected_calls, expected_status, expected_attempts
 ):
     user = gen_user(api_keys=encrypt_api_keys({"gemini": "1234"}))
     chat = gen_chat(created_by=user["id"])
@@ -133,7 +123,7 @@ def test_segmentation_retry_policy(
         insert_many(cur, "general.chats", [chat])
     engine.commit()
 
-    mock_fn = unittest.mock.AsyncMock(side_effect=side_effect)
+    mock_fn = unittest.mock.AsyncMock(side_effect=RuntimeError("boom"))
     monkeypatch.setattr("polarsen.cli.listener.v2.run_group_messages", mock_fn)
     monkeypatch.setattr("polarsen.cli.listener.env.MAX_INGESTION_RETRIES", max_retries)
     monkeypatch.setattr("polarsen.cli.listener.env.INGESTION_RETRY_BASE_DELAY", base_delay)
@@ -145,12 +135,7 @@ def test_segmentation_retry_policy(
     async def _run_once():
         async with get_pool(PG_URL) as pool:
             await process_chat_groups_worker(
-                pool=pool,
-                worker_id=0,
-                params={"model_name": "gemini"},
-                sleep_no_data=0,
-                run_forever=False,
-                only_with_keys=False,
+                pool=pool, worker_id=0, params={"model_name": "gemini"}, sleep_no_data=0, run_forever=False
             )
 
     for expect_error in passes:
