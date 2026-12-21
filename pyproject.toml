@@ -1,6 +1,6 @@
 [project]
 name = "polarsen"
-version = "0.1.1-rc.51"
+version = "0.1.1-rc.52"
 description = ""
 readme = "README.md"
 requires-python = ">=3.13"
@@ -134,7 +134,7 @@ exclude = ["sql*", "data*", "infra*"]
 
 
 [tool.commitizen]
-version = "0.1.1-rc.51"
+version = "0.1.1-rc.52"
 name = "cz_conventional_commits"
 tag_format = "v$version"
 version_scheme = "semver2"
