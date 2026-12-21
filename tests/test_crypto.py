@@ -75,7 +75,7 @@ def test_secret_encrypt_decrypt(
         else:
             assert stored == ""
     elif transform == "truncate":
-        stored = encrypt_secret(plaintext)[:-1]
+        stored = encrypt_secret(plaintext)[:-4]
     elif transform == "bare":
         stored = Fernet(write_key.encode("ascii")).encrypt(plaintext.encode("utf-8")).decode("ascii")
     else:
@@ -94,7 +94,7 @@ def test_encrypt_secret_guards_against_double_encryption_and_control_chars(monke
     assert decrypt_secret(encrypt_secret(encrypted)) == "sk-once"
 
     with pytest.raises(InvalidToken):
-        encrypt_secret(encrypted[:-1])
+        encrypt_secret(encrypted[:-4])
     with pytest.raises(ValueError, match="control characters"):
         encrypt_secret("sk-bad\nkey")
 
@@ -108,7 +108,7 @@ def test_rotate_secret_reencrypts_and_rejects_corrupted(monkeypatch: pytest.Monk
     encrypted_legacy = rotate_secret("sk-legacy")
 
     with pytest.raises(InvalidToken):
-        rotate_secret(old_token[:-1])
+        rotate_secret(old_token[:-4])
 
     monkeypatch.setenv("POLARSEN_KMS_KEY", KEY_B)
     assert rotated_token.startswith(ENC_PREFIX)

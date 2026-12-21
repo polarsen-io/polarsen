@@ -3,7 +3,7 @@ name = "polarsen"
 version = "0.1.1-rc.55"
 description = ""
 readme = "README.md"
-requires-python = ">=3.13"
+requires-python = ">=3.15.3"
 authors = [{ name = "Julien Brayere", email = "julien.brayere@polarsen.io" }]
 license-files = ["LICENSE.md"]
 license = "FSL-1.1-ALv2"
@@ -70,7 +70,7 @@ cli = [
 include = ["polarsen", "tests"]
 
 [tool.ty.environment]
-python-version = "3.13"
+python-version = "3.15"
 
 [tool.pytest.ini_options]
 addopts = "--cov=polarsen -s -q -x --no-cov-on-fail"
