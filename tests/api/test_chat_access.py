@@ -15,8 +15,8 @@ def chat_access(engine):
     owner = gen_user(telegram_id=f"owner-{Fake.id()}")
     lurker_owner = gen_user(telegram_id=f"lurker-{Fake.id()}")
     other = gen_user(telegram_id=f"other-{Fake.id()}")
-    chat = gen_chat(created_by=owner["id"])
-    lurker_chat = gen_chat(created_by=lurker_owner["id"])
+    chat = gen_chat(created_by=owner["id"], quarantined=False)
+    lurker_chat = gen_chat(created_by=lurker_owner["id"], quarantined=False)
     quarantined_chat = gen_chat(created_by=owner["id"], quarantined=True)
     chat_user = gen_chat_user(chat_id=chat["id"], chat_source_id=chat_types["telegram"]["id"])
     owner["telegram_id"] = chat_user["internal_code"]

@@ -85,6 +85,27 @@ WHERE cm.chat_user_id = old_cu.id
 ALTER TABLE general.chat_messages
     ADD COLUMN IF NOT EXISTS reply_to_internal_code TEXT CHECK ( LENGTH(reply_to_internal_code) < 100 );
 
+-- Quarantine any legacy chat with conflicting message text under the same (chat_id, internal_code) before dedup
+UPDATE general.chats c
+SET quarantined = TRUE,
+    meta = COALESCE(c.meta, '{}'::jsonb) || jsonb_build_object(
+        'quarantine_reason', COALESCE(c.meta ->> 'quarantine_reason', 'legacy_duplicate_message_codes')
+    )
+WHERE EXISTS (
+    SELECT 1
+    FROM general.chat_messages cm
+    WHERE cm.chat_id = c.id
+    GROUP BY cm.chat_id, cm.internal_code
+    HAVING COUNT(DISTINCT cm.message) > 1
+);
+
+UPDATE general.chat_uploads cu
+SET superseded = TRUE
+FROM general.chats c
+WHERE cu.chat_id = c.id
+  AND c.quarantined
+  AND NOT cu.superseded;
+
 -- Deduplicate any legacy rows sharing (chat_id, internal_code) across distinct senders
 WITH dupes AS (
     SELECT id,
