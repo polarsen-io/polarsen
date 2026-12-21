@@ -57,12 +57,13 @@ async def _process_uploads(
     async with get_conn(pg_url) as conn:
         async with niquests.AsyncSession() as session:
             with get_s3_client() as s3_client:
-                await process_uploads(
-                    client=session,
-                    conn=conn,
-                    s3_client=s3_client,
-                    show_progress=show_progress,
-                )
+                async with conn.transaction():
+                    await process_uploads(
+                        client=session,
+                        conn=conn,
+                        s3_client=s3_client,
+                        show_progress=show_progress,
+                    )
 
 
 DEFAULT_NB_WORKERS: Final[int] = int(os.getenv("NB_WORKERS", 10))
