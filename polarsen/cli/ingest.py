@@ -8,7 +8,7 @@ import niquests
 from rich.progress import track
 
 from polarsen import env
-from polarsen.db import TelegramGroup, ChatUpload, DbChat, check_access_to_chat
+from polarsen.db import ChatUpload, TelegramGroup
 from polarsen.logs import logs
 from polarsen.s3_utils import s3_get_object
 
@@ -25,6 +25,7 @@ WITH next_uploads AS (
 SELECT
   cu.id,
   cu.file_path,
+  cu.chat_type_id,
   c.internal_code AS chat_source,
   cu.user_id as uploaded_by
 FROM next_uploads n
@@ -49,16 +50,10 @@ async def fetch_pending_uploads(
     return records
 
 
-async def _lock_chat_ingest(conn: asyncpg.Connection, internal_code: str) -> None:
-    """Serialize ingestion of one chat across concurrent workers.
-
-    Two workers can both see no chat for the same internal_code, skip the access
-    check, then race on the insert. The winner creates the chat and the loser's
-    upload merges into it without any check. The transaction-scoped advisory
-    lock makes the second worker wait until the first commits, so it sees the
-    chat and runs the access check against it.
-    """
-    await conn.execute("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", internal_code)
+async def _lock_chat_ingest(conn: asyncpg.Connection, owner_id: int, chat_type_id: int, internal_code: str) -> None:
+    """Serialize concurrent uploads of the same owner's archive."""
+    lock_key = f"{owner_id}:{chat_type_id}:{internal_code}"
+    await conn.execute("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", lock_key)
 
 
 async def process_uploads(
@@ -87,6 +82,7 @@ async def process_uploads(
     for _upload in track(pending_uploads, disable=not show_progress, show_speed=True, description="Uploads..."):
         upload_id = _upload["id"]
         file_path = _upload["file_path"]
+        chat_type_id = _upload["chat_type_id"]
         chat_source = _upload["chat_source"]
         uploaded_by = _upload["uploaded_by"]
 
@@ -102,18 +98,7 @@ async def process_uploads(
                     group = TelegramGroup.load(json.loads(file_data.decode("utf-8")), show_progress=show_progress)
                     # Each upload runs in its own savepoint so a DB failure rolls back cleanly without aborting the batch.
                     async with conn.transaction():
-                        internal_code = str(group.group_id)
-                        await _lock_chat_ingest(conn, internal_code)
-                        existing_chat_id = (await DbChat.get_ids(conn, [internal_code])).get(internal_code)
-                        if existing_chat_id is not None and not await check_access_to_chat(
-                            conn, existing_chat_id, uploaded_by
-                        ):
-                            _logs.error(
-                                f"User {uploaded_by} does not have access to chat {existing_chat_id}; "
-                                f"rejecting upload {upload_id}."
-                            )
-                            await ChatUpload.mark_processed(conn, chat_id=existing_chat_id, upload_id=upload_id)
-                            continue
+                        await _lock_chat_ingest(conn, uploaded_by, chat_type_id, str(group.group_id))
                         chat_id = await group.save(conn=conn, created_by=uploaded_by)
                         await ChatUpload.mark_processed(conn, chat_id=chat_id, upload_id=upload_id)
                 case _:

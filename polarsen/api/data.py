@@ -3,7 +3,7 @@ from dataclasses import dataclass
 from typing import TypedDict, NotRequired
 
 import asyncpg
-from tracktolib.pg import insert_returning, insert_many
+from tracktolib.pg import insert_returning
 
 from polarsen.db.chat import check_access_to_chat as check_access_to_chat
 from polarsen.db.crypto import encrypt_api_keys
@@ -68,51 +68,28 @@ class User:
         if user_id is None:
             raise ValueError(f"Failed to create or find user with telegram_id {telegram_id}")
 
-        # Map the user to their telegram chats if telegram_id is provided
-        if telegram_id:
-            available_chats = await conn.fetch(
-                """
-                SELECT chat_id, id as chat_user_id
-                from general.chat_users
-                WHERE internal_code = $1
-                """,
-                telegram_id,
-            )
-            if not available_chats:
-                logs.debug(f"No chats found for user with telegram_id {telegram_id!r}")
-            else:
-                data = [
-                    {
-                        "user_id": user_id,
-                        "chat_id": chat["chat_id"],
-                        "chat_user_id": chat["chat_user_id"],
-                    }
-                    for chat in available_chats
-                ]
-                await insert_many(conn, "general.user_chats", data, on_conflict="ON CONFLICT DO NOTHING")
-
         return user_id
 
     @staticmethod
     async def get_telegram_chat_username(conn: asyncpg.Connection, chat_id: int, user_id: int) -> str:
-        """
-        Get the username of the user in the chat.
-        """
-        username = await conn.fetchval(
+        """Return the owner's participant name in chat_id, falling back to their profile name."""
+        row = await conn.fetchrow(
             """
-            SELECT username
-            FROM general.chat_users
-            WHERE chat_id = $1
-              AND internal_code = (select telegram_id
-                                   from general.users
-                                   where id = $2)
+            SELECT cu.username, u.first_name, u.last_name
+            FROM general.users u
+            LEFT JOIN general.chat_users cu
+                ON cu.chat_id = $1 AND cu.internal_code = u.telegram_id
+            WHERE u.id = $2
             """,
             chat_id,
             user_id,
         )
-        if username is None:
-            raise ValueError(f"No chat user found for chat_id {chat_id!r} and user_id {user_id!r}")
-        return username
+        if row is None:
+            raise ValueError(f"User {user_id!r} not found")
+        if row["username"]:
+            return row["username"]
+        profile = " ".join(part for part in (row["first_name"], row["last_name"]) if part)
+        return profile or "User"
 
 
 @dataclass

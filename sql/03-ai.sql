@@ -40,7 +40,7 @@ ALTER TABLE ai.message_groups
     DROP CONSTRAINT IF EXISTS title_valid,
     ADD CONSTRAINT title_valid CHECK (length(title) < 1000),
     DROP CONSTRAINT IF EXISTS unique_message_group_idx,
-    ADD CONSTRAINT unique_message_group_idx UNIQUE (group_method_id, internal_code);
+    ADD CONSTRAINT unique_message_group_idx UNIQUE (chat_id, group_method_id, internal_code);
 COMMIT;
 
 

@@ -23,15 +23,9 @@ __all__ = (
 
 
 async def check_access_to_chat(conn: asyncpg.Connection, chat_id: int, user_id: int) -> bool:
-    """Check if the user is a member or creator of the chat."""
+    """Check whether user_id owns the chat archive."""
     result = await conn.fetchval(
-        """
-        SELECT EXISTS (
-            SELECT 1 FROM general.user_chats WHERE user_id = $1 AND chat_id = $2
-            UNION ALL
-            SELECT 1 FROM general.chats WHERE id = $2 AND created_by = $1
-        )
-        """,
+        "SELECT EXISTS (SELECT 1 FROM general.chats WHERE id = $2 AND created_by = $1)",
         user_id,
         chat_id,
     )
@@ -63,13 +57,22 @@ class DBChatUser(TableID):
             conn,
             "general.chat_users",
             [m.data for m in users],
-            on_conflict=PGConflictQuery(keys=["chat_source_id", "internal_code"]),
+            on_conflict=PGConflictQuery(keys=["chat_id", "chat_source_id", "internal_code"]),
         )
 
     @staticmethod
-    async def get_ids(conn: asyncpg.Connection, internal_codes: list[str]) -> dict[str, int]:
-        query = "SELECT id, internal_code FROM general.chat_users WHERE internal_code = ANY($1)"
-        _data = await conn.fetch(query, internal_codes)
+    async def get_ids(
+        conn: asyncpg.Connection,
+        internal_codes: list[str],
+        *,
+        chat_id: int,
+        chat_source_id: int = CHAT_SOURCE_MAPPING["telegram"],
+    ) -> dict[str, int]:
+        query = (
+            "SELECT id, internal_code FROM general.chat_users "
+            "WHERE chat_id = $1 AND chat_source_id = $2 AND internal_code = ANY($3)"
+        )
+        _data = await conn.fetch(query, chat_id, chat_source_id, internal_codes)
         return {x["internal_code"]: x["id"] for x in _data}
 
 
@@ -78,6 +81,7 @@ class DbChat(TableID):
     internal_code: str
     name: str
     created_by: int
+    chat_type_id: int = CHAT_SOURCE_MAPPING["telegram"]
 
     @property
     def data(self):
@@ -87,22 +91,34 @@ class DbChat(TableID):
     @staticmethod
     async def bulk_save(conn: asyncpg.Connection, chats: list["DbChat"]):
         await insert_many(
-            conn, "general.chats", [m.data for m in chats], on_conflict=PGConflictQuery(keys=["internal_code"])
+            conn,
+            "general.chats",
+            [m.data for m in chats],
+            on_conflict=PGConflictQuery(keys=["created_by", "chat_type_id", "internal_code"]),
         )
 
     @staticmethod
-    async def get_ids(conn: asyncpg.Connection, internal_codes: list[str]) -> dict[str, int]:
-        """Given a list of internal_codes, return a mapping of internal_code to chat ID."""
-        query = "SELECT id, internal_code FROM general.chats WHERE internal_code = ANY($1)"
-        _data = await conn.fetch(query, internal_codes)
+    async def get_ids(
+        conn: asyncpg.Connection,
+        internal_codes: list[str],
+        *,
+        created_by: int,
+        chat_type_id: int = CHAT_SOURCE_MAPPING["telegram"],
+    ) -> dict[str, int]:
+        """Return mapping of internal_code to chat ID for one owner and chat source."""
+        query = (
+            "SELECT id, internal_code FROM general.chats "
+            "WHERE created_by = $1 AND chat_type_id = $2 AND internal_code = ANY($3)"
+        )
+        _data = await conn.fetch(query, created_by, chat_type_id, internal_codes)
         return {x["internal_code"]: x["id"] for x in _data}
 
     @staticmethod
     async def get_user_ids(conn: asyncpg.Connection, chat_ids: list[int]) -> dict[int, int]:
-        """Given a list of chat IDs, return a mapping of chat ID to user ID."""
-        query = "SELECT id, user_id FROM general.chats WHERE id = ANY($1)"
+        """Given a list of chat IDs, return a mapping of chat ID to owner user ID."""
+        query = "SELECT id, created_by FROM general.chats WHERE id = ANY($1)"
         _data = await conn.fetch(query, chat_ids)
-        return {x["id"]: x["user_id"] for x in _data}
+        return {x["id"]: x["created_by"] for x in _data}
 
     @staticmethod
     async def set_is_processing(conn: asyncpg.Connection, chat_ids: list[int]) -> None:
@@ -207,13 +223,13 @@ class DBChatMessage(TableID):
             conn,
             "general.chat_messages",
             [m.data for m in messages],
-            on_conflict=PGConflictQuery(keys=["chat_user_id", "internal_code"]),
+            on_conflict=PGConflictQuery(keys=["chat_id", "internal_code"]),
         )
 
     @staticmethod
-    async def get_ids(conn: asyncpg.Connection, internal_codes: list[str]) -> dict[str, int]:
-        query = "SELECT id, internal_code FROM general.chat_messages WHERE internal_code = ANY($1)"
-        _data = await conn.fetch(query, internal_codes)
+    async def get_ids(conn: asyncpg.Connection, internal_codes: list[str], *, chat_id: int) -> dict[str, int]:
+        query = "SELECT id, internal_code FROM general.chat_messages WHERE chat_id = $1 AND internal_code = ANY($2)"
+        _data = await conn.fetch(query, chat_id, internal_codes)
         return {x["internal_code"]: x["id"] for x in _data}
 
 
@@ -335,66 +351,87 @@ class TelegramGroup:
             raise e
 
     def to_db_chat(self, created_by: int) -> DbChat:
-        return DbChat(internal_code=str(self.group_id), name=self.name, created_by=created_by)
+        return DbChat(
+            internal_code=str(self.group_id),
+            name=self.name,
+            created_by=created_by,
+            chat_type_id=CHAT_SOURCE_MAPPING["telegram"],
+        )
 
     async def save(self, conn: asyncpg.Connection, created_by: int) -> int:
-        """
-        Save the group, its users and messages to the database.
-        Return the chat ID.
-        """
-        # Chat
+        """Save the group, its senders, messages, and in-archive replies for created_by."""
+        source_id = CHAT_SOURCE_MAPPING["telegram"]
         db_chat = self.to_db_chat(created_by=created_by)
         await DbChat.bulk_save(conn, [db_chat])
-        chat_ids = await DbChat.get_ids(conn, [db_chat.internal_code])
+        chat_ids = await DbChat.get_ids(conn, [db_chat.internal_code], created_by=created_by, chat_type_id=source_id)
         chat_id = chat_ids[str(self.group_id)]
-        # Chat users
+
         chat_users = {m.from_user_id: m.to_db_user(chat_id=chat_id) for m in self.messages if m is not None}
-        if not chat_users:
-            logs.warning("No chat users to save, skipping")
-            return chat_id
-        logs.info(f"Saving {len(chat_users)} chat users")
-        await DBChatUser.bulk_save(conn, list(chat_users.values()))
-        # Link registered users whose telegram_id matches an imported chat participant
+        if chat_users:
+            logs.info(f"Saving {len(chat_users)} chat users")
+            await DBChatUser.bulk_save(conn, list(chat_users.values()))
+
+        # Link only the archive owner (chat_user_id stays NULL if the owner never posted)
         await conn.execute(
             """
             INSERT INTO general.user_chats (user_id, chat_id, chat_user_id)
-            SELECT u.id, cu.chat_id, cu.id
-            FROM general.chat_users cu
-                     JOIN general.users u ON u.telegram_id = cu.internal_code
-            WHERE cu.chat_id = $1
-            ON CONFLICT (user_id, chat_id) DO NOTHING
+            SELECT u.id, $2, cu.id
+            FROM general.users u
+            LEFT JOIN general.chat_users cu
+                ON cu.chat_id = $2
+               AND cu.chat_source_id = $3
+               AND cu.internal_code = u.telegram_id
+            WHERE u.id = $1
+            ON CONFLICT (user_id, chat_id) DO UPDATE
+                SET chat_user_id = COALESCE(EXCLUDED.chat_user_id, general.user_chats.chat_user_id)
             """,
+            created_by,
             chat_id,
+            source_id,
         )
-        db_users = await DBChatUser.get_ids(conn, [x.internal_code for x in chat_users.values()])
+
+        if not chat_users:
+            logs.warning("No chat users to save, skipping")
+            return chat_id
+
+        db_users = await DBChatUser.get_ids(
+            conn, [x.internal_code for x in chat_users.values()], chat_id=chat_id, chat_source_id=source_id
+        )
         chat_user_ids = {m.internal_code: db_users[m.internal_code] for m in chat_users.values()}
-        # Chat messages
-        messages, response_messages = [], []
-        for m in self.messages:
-            if m is None:
-                continue
-            if m.reply_to_message_id is None:
-                messages.append(m.to_db_message(chat_user_id=chat_user_ids[str(m.from_user_id)], chat_id=chat_id))
-            else:
-                response_messages.append(m)
-        logs.info(f"Saving {len(messages)} chat messages")
-        await DBChatMessage.bulk_save(conn, messages)
 
-        _msg_internal_codes = {m.internal_code for m in messages} | {str(m.chat_id) for m in response_messages}
-        message_ids = await DBChatMessage.get_ids(conn, list(_msg_internal_codes))
-
-        reply_messages = [
-            m.to_db_message(
-                chat_user_id=chat_user_ids[str(m.from_user_id)],
-                chat_id=chat_id,
-                reply_to_chat_id=message_ids[str(m.reply_to_message_id)],
-            )
-            for m in response_messages
-            if message_ids.get(str(m.reply_to_message_id)) is not None
+        all_messages = [
+            m.to_db_message(chat_user_id=chat_user_ids[str(m.from_user_id)], chat_id=chat_id)
+            for m in self.messages
+            if m is not None
         ]
-        if reply_messages:
-            logs.info(f"Saving {len(reply_messages)} reply chat messages")
-            await DBChatMessage.bulk_save(conn, reply_messages)
+        logs.info(f"Saving {len(all_messages)} chat messages")
+        await DBChatMessage.bulk_save(conn, all_messages)
+
+        reply_pairs = [
+            (str(m.message_id), str(m.reply_to_message_id))
+            for m in self.messages
+            if m is not None and m.reply_to_message_id is not None and m.reply_to_message_id != m.message_id
+        ]
+        if reply_pairs:
+            child_codes, parent_codes = zip(*reply_pairs, strict=True)
+            logs.info(f"Linking {len(reply_pairs)} reply chat messages")
+            await conn.execute(
+                """
+                UPDATE general.chat_messages child
+                SET reply_to_id = parent.id
+                FROM unnest($2::text[], $3::text[]) AS link(child_code, parent_code)
+                JOIN general.chat_messages parent
+                    ON parent.chat_id = $1
+                   AND parent.internal_code = link.parent_code
+                WHERE child.chat_id = $1
+                  AND child.internal_code = link.child_code
+                  AND child.reply_to_id IS NULL
+                  AND parent.id <> child.id
+                """,
+                chat_id,
+                list(child_codes),
+                list(parent_codes),
+            )
 
         return chat_id
 

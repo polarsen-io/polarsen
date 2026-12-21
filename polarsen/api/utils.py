@@ -82,9 +82,7 @@ _GET_USER_CHATS_QUERY = textwrap.dedent(
         from general.chat_messages
         where chat_id = general.chats.id
         ) as _last_msg on true
-    where id in (select chat_id
-                 from general.user_chats
-                 where user_id = $1)
+    where created_by = $1
     ORDER BY name desc
     """
 )
