@@ -171,11 +171,12 @@ class MessageGroup(TableID):
             "ai.message_groups",
             _data,
             returning="id",
-            on_conflict=PGConflictQuery(keys=["internal_code", "group_method_id"]),
+            on_conflict=PGConflictQuery(keys=["chat_id", "internal_code", "group_method_id"]),
         )
         if _id is None:
             _id = await conn.fetchval(
-                "SELECT id FROM ai.message_groups WHERE internal_code = $1 and group_method_id = $2",
+                "SELECT id FROM ai.message_groups WHERE chat_id = $1 AND internal_code = $2 AND group_method_id = $3",
+                self.chat_id,
                 self.internal_code,
                 self.group_method_id,
             )

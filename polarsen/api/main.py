@@ -7,13 +7,12 @@ from fastapi import APIRouter, Depends, FastAPI, Query, Request
 from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
-import msgspec
 from starlette import status
 from tracktolib.utils import BytesBuffer
 
 from polarsen import env
 from polarsen.common.chat import ChatSession
-from polarsen.db import ChatUpload as ChatUploadDB, DbChat
+from polarsen.db import ChatUpload as ChatUploadDB
 from polarsen.db.crypto import get_fernet
 from polarsen.logs import logs
 from polarsen.s3_utils import s3_delete_object, s3_file_upload
@@ -25,10 +24,6 @@ from .utils import APIException, ErrorCode, get_user
 
 
 VERSION = "0.1.0"
-
-
-class _ExportHeader(msgspec.Struct):
-    id: int | str
 
 
 @asynccontextmanager
@@ -169,31 +164,6 @@ async def _iter_body(content: bytes) -> AsyncIterator[bytes]:
     yield content
 
 
-def _get_export_chat_internal_code(content: bytes) -> str | None:
-    """Return the chat internal code declared by an exported chat file, if it can be read."""
-    try:
-        header = msgspec.json.decode(content, type=_ExportHeader)
-    except msgspec.DecodeError:
-        return None
-    return str(header.id)
-
-
-async def _check_upload_target_access(conn: asyncpg.Connection, user_id: int, content: bytes) -> None:
-    """Reject an upload that would merge into an existing chat the uploader cannot access."""
-    internal_code = _get_export_chat_internal_code(content)
-    if internal_code is None:
-        return
-    chat_id = (await DbChat.get_ids(conn, [internal_code])).get(internal_code)
-    if chat_id is None:
-        return
-    if not await check_access_to_chat(conn, chat_id, user_id):
-        raise APIException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            reason=f"User {user_id} does not have access to chat {chat_id}",
-            error_code=ErrorCode.forbidden,
-        )
-
-
 @internal.post("/chats/upload", tags=[CHAT_TAG])
 async def _upload_chat(
     request: Request,
@@ -253,7 +223,6 @@ async def _upload_chat(
     if not bucket:
         raise ValueError("CHAT_UPLOADS_S3_BUCKET must be set")
     async with conn.transaction():
-        await _check_upload_target_access(conn, user_id, content)
         await s3_file_upload(
             s3,
             session,

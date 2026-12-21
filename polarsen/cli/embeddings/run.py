@@ -15,14 +15,13 @@ ai_group = CommandGroup("ai", help="AI commands")
 @ai_group.command("gen-embeddings", help="Generate embeddings for messages in discussions")
 async def run_gen_embeddings(
     pg_url=Derived(get_pg_url),
-    chat_internal_code: str = Option(..., "--chat", help="Chat ID to process"),
+    chat_id: int = Option(..., "--chat-id", help="Chat ID to process"),
     force: bool = Option(False, "--force", help="Force reprocessing"),
     show_progress: bool = Option(False, "--progress", help="Show progress bar"),
     from_date: dt.date | None = Option(None, "--from-date", help="Starting date for processing"),
     days: list[dt.date] | None = Option(None, "--days", help=" Days to run"),
 ):
     async with get_conn(pg_url) as conn:
-        chat_id = (await DbChat.get_ids(conn, [chat_internal_code]))[chat_internal_code]
         user_id = (await DbChat.get_user_ids(conn, [chat_id]))[chat_id]
         await gen_embeddings(
             conn,
@@ -42,7 +41,7 @@ async def run_gen_discussions(
     force: bool = Option(False, "--force", help="Force reprocessing"),
     show_progress: bool = Option(False, "--progress", help="Show progress bar"),
     lang: str = Option("french", "--lang", help="Lang to use for summaries / titles"),
-    chat_internal_code: str = Option(..., "--chat", help="Chat ID to process"),
+    chat_id: int = Option(..., "--chat-id", help="Chat ID to process"),
     # Only v2
     model_name: str = Option(v2.SEGMENTATION_MODEL, "--model", help="Model to use for the segmentation"),
     from_date: dt.date | None = Option(None, "--from-date", help="[V2] Start date for processing"),
@@ -66,7 +65,6 @@ async def run_gen_discussions(
             params["from_date"] = from_date
         if temperature is not None:
             params["temperature"] = temperature
-        chat_id = (await DbChat.get_ids(conn, [chat_internal_code]))[chat_internal_code]
         user_id = (await DbChat.get_user_ids(conn, [chat_id]))[chat_id]
         await v2.run_group_messages(
             conn,

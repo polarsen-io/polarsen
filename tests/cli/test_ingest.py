@@ -1,4 +1,5 @@
 import asyncio
+import copy
 import datetime as dt
 import io
 import json
@@ -7,13 +8,12 @@ import os
 import asyncpg
 import pytest
 from minio import Minio
-from tracktolib.pg_sync import fetch_all, fetch_one, insert_many
+from tracktolib.pg_sync import fetch_all, insert_many
 
 from polarsen import env
+from polarsen.db.chat import check_access_to_chat
 from tests.data.db import (
-    gen_chat,
     gen_chat_upload,
-    gen_chat_user,
     gen_telegram_group,
     gen_user,
     load_chat_types,
@@ -36,64 +36,38 @@ def _put_json(minio_client: Minio, bucket: str, path: str, payload: dict) -> Non
     minio_client.put_object(bucket, path, io.BytesIO(content), len(content))
 
 
-def test_process_uploads_rejects_inaccessible_existing_chat(engine, minio_client: Minio, upload_bucket, loop, aengine):
-    """Regression #25: worker rejects an upload merging into an existing chat the uploader cannot access."""
+def test_process_uploads_isolates_duplicate_telegram_groups_across_owners(
+    engine, minio_client: Minio, upload_bucket, loop
+):
+    """Two owners importing the exact same Telegram group get fully isolated archives, senders, and reply chains."""
     chat_types = load_chat_types(engine, as_dict=True)
     owner = gen_user(telegram_id=f"owner-{Fake.id()}")
     other = gen_user(telegram_id=f"other-{Fake.id()}")
-    group = gen_telegram_group()
-    chat = gen_chat(created_by=owner["id"])
-    chat["internal_code"] = str(group["id"])
-    chat_user = gen_chat_user(chat_id=chat["id"], chat_source_id=chat_types["telegram"]["id"])
-    upload = gen_chat_upload(user_id=other["id"], chat_type_id=chat_types["telegram"]["id"])
 
-    with engine.cursor() as cur:
-        insert_many(cur, "general.users", [owner, other])
-        insert_many(cur, "general.chats", [chat])
-        insert_many(cur, "general.chat_users", [chat_user])
-        insert_many(
-            cur,
-            "general.user_chats",
-            [{"user_id": owner["id"], "chat_id": chat["id"], "chat_user_id": chat_user["id"]}],
-        )
-        insert_many(cur, "general.chat_uploads", [upload])
-    engine.commit()
-    _put_json(minio_client, upload_bucket, upload["file_path"], group)
+    base_group = gen_telegram_group()
+    # Add a 2nd-level reply (msg1 <- msg3 <- msg4) and make `other` match a participant in the export
+    msg1_id = base_group["messages"][0]["id"]
+    msg3_id = base_group["messages"][2]["id"]
+    other["telegram_id"] = base_group["messages"][2]["from_id"]
+    msg4_id = Fake.id()
+    base_group["messages"].append(
+        {
+            "id": msg4_id,
+            "type": "message",
+            "date": "2022-01-30T12:00:00",
+            "date_unixtime": "1643544000",
+            "from": base_group["messages"][0]["from"],
+            "from_id": base_group["messages"][0]["from_id"],
+            "reply_to_message_id": msg3_id,
+            "text": "chained reply",
+            "text_entities": [{"type": "plain", "text": "chained reply"}],
+        }
+    )
 
-    async def run():
-        import niquests
-        from polarsen.cli.ingest import process_uploads
-        from polarsen.s3_utils import get_s3_client
-
-        async with niquests.AsyncSession() as session:
-            with get_s3_client() as s3:
-                return await process_uploads(session, aengine, s3)
-
-    assert loop.run_until_complete(run()) == []
-    messages = fetch_one(engine, "SELECT count(*) AS count FROM general.chat_messages")
-    pending = fetch_one(engine, "SELECT count(*) AS count FROM general.chat_uploads WHERE processed_at IS NULL")
-    assert messages is not None and messages["count"] == 0
-    assert pending is not None and pending["count"] == 0
-
-
-def test_process_uploads_serializes_concurrent_new_chat(engine, minio_client: Minio, upload_bucket, loop, monkeypatch):
-    """Regression #25: advisory lock serializes first-chat creation and links uploader in user_chats."""
-    chat_types = load_chat_types(engine, as_dict=True)
-    owner = gen_user(telegram_id=f"owner-{Fake.id()}")
-    other = gen_user(telegram_id=f"other-{Fake.id()}")
-    internal_code = str(Fake.id())
-
-    def group_for(prefix: str) -> dict:
-        group = gen_telegram_group()
-        group["id"] = int(internal_code)
-        for index, message in enumerate(group["messages"]):
-            message["text"] = f"{prefix} message {index}"
-            message["text_entities"] = [{"type": "plain", "text": message["text"]}]
-        return group
-
-    owner_group = group_for("owner")
-    owner["telegram_id"] = str(owner_group["messages"][0]["from_id"])
-    other_group = group_for("other")
+    owner_group = copy.deepcopy(base_group)
+    other_group = copy.deepcopy(base_group)
+    owner_group["messages"][0]["text"] = "owner private msg1"
+    other_group["messages"][0]["text"] = "other private msg1"
 
     owner_upload = gen_chat_upload(user_id=owner["id"], chat_type_id=chat_types["telegram"]["id"])
     other_upload = gen_chat_upload(user_id=other["id"], chat_type_id=chat_types["telegram"]["id"])
@@ -117,51 +91,115 @@ def test_process_uploads_serializes_concurrent_new_chat(engine, minio_client: Mi
 
     async def run():
         import niquests
-        from polarsen.cli import ingest
+        from polarsen.cli.ingest import process_uploads
         from polarsen.s3_utils import get_s3_client
 
-        conn_owner = await asyncpg.connect(**pg_kwargs)
-        conn_other = await asyncpg.connect(**pg_kwargs)
-        original_get_ids = ingest.DbChat.get_ids
-        calls = 0
-        owner_holds_lock = asyncio.Event()
-        other_started = asyncio.Event()
-
-        async def coordinated_get_ids(conn, internal_codes):
-            nonlocal calls
-            calls += 1
-            if calls == 1:
-                owner_holds_lock.set()
-                await other_started.wait()
-            return await original_get_ids(conn, internal_codes)
-
-        monkeypatch.setattr(ingest.DbChat, "get_ids", coordinated_get_ids)
+        conn_a = await asyncpg.connect(**pg_kwargs)
+        conn_b = await asyncpg.connect(**pg_kwargs)
 
         async def worker(conn):
             async with niquests.AsyncSession() as session:
                 with get_s3_client() as s3:
                     async with conn.transaction():
-                        return await ingest.process_uploads(session, conn, s3, limit=1)
+                        return await process_uploads(session, conn, s3, limit=1)
 
         try:
-            owner_task = asyncio.create_task(worker(conn_owner))
-            await owner_holds_lock.wait()
-            other_task = asyncio.create_task(worker(conn_other))
-            other_started.set()
-            return await owner_task, await other_task
+            res_a, res_b = await asyncio.gather(worker(conn_a), worker(conn_b))
+            chats = await conn_a.fetch("SELECT id, created_by FROM general.chats ORDER BY id")
+            by_owner = {r["created_by"]: r["id"] for r in chats}
+            access = {
+                "owner_own": await check_access_to_chat(conn_a, by_owner[owner["id"]], owner["id"]),
+                "owner_other": await check_access_to_chat(conn_a, by_owner[other["id"]], owner["id"]),
+                "other_own": await check_access_to_chat(conn_a, by_owner[other["id"]], other["id"]),
+                "other_owner": await check_access_to_chat(conn_a, by_owner[owner["id"]], other["id"]),
+            }
+            return res_a, res_b, by_owner, access
         finally:
-            await conn_owner.close()
-            await conn_other.close()
+            await conn_a.close()
+            await conn_b.close()
 
-    owner_chats, other_chats = loop.run_until_complete(run())
-    assert len(owner_chats) == 1 and other_chats == []
-    chat_row = fetch_one(engine, "SELECT id, created_by FROM general.chats WHERE internal_code = %s", internal_code)
-    assert chat_row is not None and chat_row["created_by"] == owner["id"]
-    chat_id = chat_row["id"]
-    messages = fetch_all(engine, "SELECT message FROM general.chat_messages WHERE chat_id = %s", chat_id)
-    assert {row["message"] for row in messages} == {f"owner message {i}" for i in range(3)}
-    user_chats = fetch_all(engine, "SELECT user_id FROM general.user_chats WHERE chat_id = %s", chat_id)
-    assert {row["user_id"] for row in user_chats} == {owner["id"]}
+    res_a, res_b, by_owner, access = loop.run_until_complete(run())
+    assert len(res_a) == 1 and len(res_b) == 1
+    assert set(by_owner) == {owner["id"], other["id"]}
+    assert by_owner[owner["id"]] != by_owner[other["id"]]
+    assert access == {"owner_own": True, "owner_other": False, "other_own": True, "other_owner": False}
+
+    # Verify strict per-archive message, sender, user_chats, and reply-chain isolation
+    for user_id, expected_msg1 in ((owner["id"], "owner private msg1"), (other["id"], "other private msg1")):
+        cid = by_owner[user_id]
+        msgs = {
+            r["internal_code"]: r
+            for r in fetch_all(
+                engine,
+                "SELECT id, internal_code, message, reply_to_id, chat_id FROM general.chat_messages WHERE chat_id = %s",
+                cid,
+            )
+        }
+        assert len(msgs) == 4
+        assert msgs[str(msg1_id)]["message"] == expected_msg1
+        assert msgs[str(msg3_id)]["reply_to_id"] == msgs[str(msg1_id)]["id"]
+        assert msgs[str(msg4_id)]["reply_to_id"] == msgs[str(msg3_id)]["id"]
+        uc = fetch_all(engine, "SELECT user_id FROM general.user_chats WHERE chat_id = %s", cid)
+        assert {r["user_id"] for r in uc} == {user_id}
+
+
+def test_process_uploads_reimport_for_same_owner_appends_and_links_replies(
+    engine, minio_client: Minio, upload_bucket, loop, aengine
+):
+    """Re-importing a newer export for the same owner reuses the archive and links replies to earlier messages."""
+    import niquests
+    from polarsen.cli.ingest import process_uploads
+    from polarsen.s3_utils import get_s3_client
+
+    chat_types = load_chat_types(engine, as_dict=True)
+    owner = gen_user(telegram_id=f"owner-{Fake.id()}")
+    group_v1 = gen_telegram_group()
+    group_v2 = copy.deepcopy(group_v1)
+    first_msg_id = group_v1["messages"][0]["id"]
+    new_msg_id = Fake.id()
+    group_v2["messages"] = [
+        {
+            "id": new_msg_id,
+            "type": "message",
+            "date": "2022-02-01T12:00:00",
+            "date_unixtime": "1643716800",
+            "from": group_v1["messages"][0]["from"],
+            "from_id": group_v1["messages"][0]["from_id"],
+            "reply_to_message_id": first_msg_id,
+            "text": "follow-up after reimport",
+            "text_entities": [{"type": "plain", "text": "follow-up after reimport"}],
+        }
+    ]
+
+    u1 = gen_chat_upload(user_id=owner["id"], chat_type_id=chat_types["telegram"]["id"])
+    u2 = gen_chat_upload(user_id=owner["id"], chat_type_id=chat_types["telegram"]["id"])
+    u1["created_at"] = dt.datetime(2024, 1, 1, 10, 0, 0)
+    u2["created_at"] = dt.datetime(2024, 1, 1, 10, 0, 1)
+
+    with engine.cursor() as cur:
+        insert_many(cur, "general.users", [owner])
+        insert_many(cur, "general.chat_uploads", [u1, u2])
+    engine.commit()
+    _put_json(minio_client, upload_bucket, u1["file_path"], group_v1)
+    _put_json(minio_client, upload_bucket, u2["file_path"], group_v2)
+
+    async def run():
+        async with niquests.AsyncSession() as session:
+            with get_s3_client() as s3:
+                async with aengine.transaction():
+                    return await process_uploads(session, aengine, s3)
+
+    chat_ids = loop.run_until_complete(run())
+    assert len(chat_ids) == 2 and chat_ids[0] == chat_ids[1]
+    cid = chat_ids[0]
+    msgs = {
+        r["internal_code"]: r
+        for r in fetch_all(
+            engine, "SELECT id, internal_code, reply_to_id FROM general.chat_messages WHERE chat_id = %s", cid
+        )
+    }
+    assert len(msgs) == 4
+    assert msgs[str(new_msg_id)]["reply_to_id"] == msgs[str(first_msg_id)]["id"]
 
 
 @pytest.mark.parametrize(

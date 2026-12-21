@@ -13,21 +13,30 @@ from tests.utils import generate_large_file
 def chat_access(engine):
     chat_types = load_chat_types(engine, as_dict=True)
     owner = gen_user(telegram_id=f"owner-{Fake.id()}")
+    lurker_owner = gen_user(telegram_id=f"lurker-{Fake.id()}")
     other = gen_user(telegram_id=f"other-{Fake.id()}")
     chat = gen_chat(created_by=owner["id"])
+    lurker_chat = gen_chat(created_by=lurker_owner["id"])
     chat_user = gen_chat_user(chat_id=chat["id"], chat_source_id=chat_types["telegram"]["id"])
     owner["telegram_id"] = chat_user["internal_code"]
+    # Also simulate a legacy participant chat_user matching `other` in `owner`'s archive
+    other_participant = gen_chat_user(chat_id=chat["id"], chat_source_id=chat_types["telegram"]["id"])
+    other["telegram_id"] = other_participant["internal_code"]
     with engine.cursor() as cur:
-        insert_many(cur, "general.users", [owner, other])
-        insert_many(cur, "general.chats", [chat])
-        insert_many(cur, "general.chat_users", [chat_user])
+        insert_many(cur, "general.users", [owner, lurker_owner, other])
+        insert_many(cur, "general.chats", [chat, lurker_chat])
+        insert_many(cur, "general.chat_users", [chat_user, other_participant])
         insert_many(
             cur,
             "general.user_chats",
-            [{"user_id": owner["id"], "chat_id": chat["id"], "chat_user_id": chat_user["id"]}],
+            [
+                {"user_id": owner["id"], "chat_id": chat["id"], "chat_user_id": chat_user["id"]},
+                # Legacy non-owner membership row must NOT grant access under owner-scoped isolation
+                {"user_id": other["id"], "chat_id": chat["id"], "chat_user_id": other_participant["id"]},
+            ],
         )
     engine.commit()
-    return owner, other, chat
+    return owner, lurker_owner, other, chat, lurker_chat
 
 
 class _FakeChatSession:
@@ -53,20 +62,27 @@ def _upload(client, user_id: int, content: bytes, chat_id: int | None = None, de
 
 
 @pytest.mark.parametrize(
-    "is_owner,expected_status,expected_body",
+    "actor,target,expected_status,expected_body",
     [
-        pytest.param(False, HTTPStatus.FORBIDDEN, {"error_code": "forbidden"}, id="non-member-rejected"),
-        pytest.param(True, HTTPStatus.OK, {"response": "Test answer"}, id="owner-allowed"),
+        pytest.param("other", "owner_chat", HTTPStatus.FORBIDDEN, {"error_code": "forbidden"}, id="non-owner-rejected"),
+        pytest.param("owner", "owner_chat", HTTPStatus.OK, {"response": "Test answer"}, id="owner-allowed"),
+        pytest.param("lurker", "lurker_chat", HTTPStatus.OK, {"response": "Test answer"}, id="lurker-owner-allowed"),
     ],
 )
-def test_ask_chat_access(client, chat_access, monkeypatch, is_owner, expected_status, expected_body):
+def test_ask_chat_access(client, chat_access, monkeypatch, actor, target, expected_status, expected_body):
     monkeypatch.setattr("polarsen.api.main.ChatSession.get_session", lambda **kwargs: _FakeChatSession())
-    owner, other, chat = chat_access
-    user = owner if is_owner else other
+    owner, lurker_owner, other, chat, lurker_chat = chat_access
+    users = {"owner": owner, "lurker": lurker_owner, "other": other}
+    chats = {"owner_chat": chat, "lurker_chat": lurker_chat}
 
     resp = client.get(
-        f"/chats/{chat['id']}/ask",
-        params={"api_key": "test-key", "question": "What happened?", "user_id": user["id"], "model": "gpt-4.1"},
+        f"/chats/{chats[target]['id']}/ask",
+        params={
+            "api_key": "test-key",
+            "question": "What happened?",
+            "user_id": users[actor]["id"],
+            "model": "gpt-4.1",
+        },
     )
     assert resp.status_code == expected_status, resp.text
     body = resp.json()
@@ -74,40 +90,51 @@ def test_ask_chat_access(client, chat_access, monkeypatch, is_owner, expected_st
         assert body[key] == value
 
 
+def test_user_registration_and_listing_stay_owner_scoped(client, chat_access):
+    owner, lurker_owner, other, chat, lurker_chat = chat_access
+
+    # Upserting a user whose telegram_id matches a participant in owner's chat must not grant access
+    resp = client.post(
+        "/users",
+        json={"telegram_id": other["telegram_id"], "first_name": "Other", "last_name": "User"},
+    )
+    assert resp.status_code == HTTPStatus.OK, resp.text
+    assert resp.json()["chats"] == []
+
+    # Owner and lurker owner each see only their own archive
+    for u, expected_chat_id in ((owner, chat["id"]), (lurker_owner, lurker_chat["id"])):
+        u_resp = client.get("/users", params={"telegram_id": u["telegram_id"]})
+        assert u_resp.status_code == HTTPStatus.OK, u_resp.text
+        assert [c["id"] for c in u_resp.json()["chats"]] == [expected_chat_id]
+
+
 @pytest.mark.parametrize(
     "is_owner,expected_status",
     [
-        pytest.param(False, HTTPStatus.FORBIDDEN, id="non-member-rejected"),
-        pytest.param(True, HTTPStatus.OK, id="owner-allowed"),
+        pytest.param(False, HTTPStatus.FORBIDDEN, id="non-owner-explicit-chat-id-rejected"),
+        pytest.param(True, HTTPStatus.OK, id="owner-explicit-chat-id-allowed"),
     ],
 )
 def test_upload_chat_access(client, chat_access, is_owner, expected_status):
-    owner, other, chat = chat_access
+    owner, _, other, chat, _ = chat_access
     resp = _upload(client, (owner if is_owner else other)["id"], generate_large_file(1024), chat_id=chat["id"])
     assert resp.status_code == expected_status, resp.text
 
 
-@pytest.mark.parametrize(
-    "target_exists,expected_status,expected_uploads",
-    [
-        pytest.param(True, HTTPStatus.FORBIDDEN, 0, id="existing-chat-without-access"),
-        pytest.param(False, HTTPStatus.OK, 1, id="new-chat-allowed"),
-    ],
-)
-def test_upload_export_target_access(client, chat_access, engine, target_exists, expected_status, expected_uploads):
-    owner, other, _ = chat_access
+def test_upload_same_telegram_group_for_second_owner_succeeds(client, chat_access, engine):
+    """Two owners can independently upload exports of the same Telegram group without colliding."""
+    owner, _, other, _, _ = chat_access
     group = gen_telegram_group()
-    if target_exists:
-        target_chat = gen_chat(created_by=owner["id"])
-        target_chat["internal_code"] = str(group["id"])
-        with engine.cursor() as cur:
-            insert_many(cur, "general.chats", [target_chat])
-        engine.commit()
+    target_chat = gen_chat(created_by=owner["id"])
+    target_chat["internal_code"] = str(group["id"])
+    with engine.cursor() as cur:
+        insert_many(cur, "general.chats", [target_chat])
+    engine.commit()
 
     resp = _upload(client, other["id"], json.dumps(group).encode())
-    assert resp.status_code == expected_status, resp.text
-    uploads = fetch_one(engine, "SELECT count(*) AS count FROM general.chat_uploads")
-    assert uploads is not None and uploads["count"] == expected_uploads
+    assert resp.status_code == HTTPStatus.OK, resp.text
+    uploads = fetch_one(engine, "SELECT count(*) AS count FROM general.chat_uploads WHERE user_id = %s", other["id"])
+    assert uploads is not None and uploads["count"] == 1
 
 
 @pytest.mark.parametrize(
@@ -120,7 +147,7 @@ def test_upload_export_target_access(client, chat_access, engine, target_exists,
 def test_upload_rejects_export_over_size_limit(client, chat_access, engine, monkeypatch, declared_length):
     from polarsen import env
 
-    owner, _, _ = chat_access
+    owner, _, _, _, _ = chat_access
     monkeypatch.setattr(env, "CHAT_UPLOAD_MAX_BYTES", 1024)
 
     resp = _upload(client, owner["id"], generate_large_file(2048), declared_length=declared_length)
