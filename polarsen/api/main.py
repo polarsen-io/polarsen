@@ -33,6 +33,7 @@ from .models import (
     Status,
     User,
 )
+from .mcp import mcp_router
 from .utils import APIException, ErrorCode, get_user
 from .v1 import v1 as v1_router
 
@@ -339,6 +340,7 @@ async def _get_models() -> list[AIModel]:
 
 app.include_router(internal)
 app.include_router(v1_router)
+app.include_router(mcp_router)
 
 
 @app.exception_handler(RequestValidationError)

@@ -51,7 +51,16 @@ from .v1_models import (
     V1UserInfo,
 )
 
-__all__ = ("SlidingWindowRateLimiter", "ask_rate_limiter", "search_rate_limiter", "v1")
+__all__ = (
+    "SlidingWindowRateLimiter",
+    "ask_rate_limiter",
+    "ask_user_chat",
+    "get_user_chat_messages",
+    "list_user_chats",
+    "search_rate_limiter",
+    "search_user_chats",
+    "v1",
+)
 
 V1_TAG = "v1"
 v1 = APIRouter(prefix="/v1", tags=[V1_TAG])
@@ -308,11 +317,7 @@ ORDER BY c.name DESC, c.id DESC
 """
 
 
-@v1.get("/chats")
-async def _v1_list_chats(
-    auth: AuthenticatedToken = Depends(require_scope("read")),
-    conn: asyncpg.Connection = Depends(get_conn),
-) -> list[V1ChatSummary]:
+async def list_user_chats(conn: asyncpg.Connection, auth: AuthenticatedToken) -> list[V1ChatSummary]:
     """List accessible non-quarantined chat archives and their indexing readiness counts."""
     allowed = sorted(auth.allowed_chat_ids) if auth.allowed_chat_ids is not None else None
     rows = await conn.fetch(_V1_LIST_CHATS_QUERY, auth.user_id, allowed)
@@ -328,6 +333,15 @@ async def _v1_list_chats(
         )
         for r in rows
     ]
+
+
+@v1.get("/chats")
+async def _v1_list_chats(
+    auth: AuthenticatedToken = Depends(require_scope("read")),
+    conn: asyncpg.Connection = Depends(get_conn),
+) -> list[V1ChatSummary]:
+    """List accessible non-quarantined chat archives and their indexing readiness counts."""
+    return await list_user_chats(conn, auth)
 
 
 @v1.get("/chats/{chat_id}")
@@ -397,24 +411,20 @@ async def _fetch_cursor_anchor(
     return row["sent_at"], row["id"]
 
 
-@v1.get("/chats/{chat_id}/messages")
-async def _v1_chat_messages(
-    chat_id: int = PathParam(gt=0, description="Chat archive identifier"),
-    before_id: int | None = Query(
-        default=None, gt=0, description="Return messages strictly older than this message ID"
-    ),
-    after_id: int | None = Query(default=None, gt=0, description="Return messages strictly newer than this message ID"),
-    around_id: int | None = Query(default=None, gt=0, description="Anchor message ID for a centered context window"),
-    window: int = Query(default=10, ge=1, le=50, description="Number of messages before and after around_id (1 to 50)"),
-    since: dt.datetime | None = Query(default=None, description="Inclusive lower bound on message sent_at (ISO-8601)"),
-    until: dt.datetime | None = Query(default=None, description="Inclusive upper bound on message sent_at (ISO-8601)"),
-    sender: str | None = Query(default=None, min_length=1, max_length=255, description="Filter by sender username"),
-    q: str | None = Query(
-        default=None, min_length=1, max_length=500, description="Case-insensitive literal substring filter"
-    ),
-    limit: int = Query(default=50, ge=1, le=200, description="Maximum number of messages to return (1 to 200)"),
-    auth: AuthenticatedToken = Depends(require_scope("read")),
-    conn: asyncpg.Connection = Depends(get_conn),
+async def get_user_chat_messages(
+    conn: asyncpg.Connection,
+    auth: AuthenticatedToken,
+    *,
+    chat_id: int,
+    before_id: int | None = None,
+    after_id: int | None = None,
+    around_id: int | None = None,
+    window: int = 10,
+    since: dt.datetime | None = None,
+    until: dt.datetime | None = None,
+    sender: str | None = None,
+    q: str | None = None,
+    limit: int = 50,
 ) -> V1MessagesPage:
     """Read messages from one accessible chat ordered chronologically by (sent_at, id)."""
     await _require_chat_or_404(conn, auth, chat_id)
@@ -485,11 +495,44 @@ async def _v1_chat_messages(
     return V1MessagesPage(chat_id=chat_id, messages=messages, has_more=has_more, next_cursor=next_cursor)
 
 
-@v1.post("/search")
-async def _v1_search(
-    body: V1SearchRequest,
+@v1.get("/chats/{chat_id}/messages")
+async def _v1_chat_messages(
+    chat_id: int = PathParam(gt=0, description="Chat archive identifier"),
+    before_id: int | None = Query(
+        default=None, gt=0, description="Return messages strictly older than this message ID"
+    ),
+    after_id: int | None = Query(default=None, gt=0, description="Return messages strictly newer than this message ID"),
+    around_id: int | None = Query(default=None, gt=0, description="Anchor message ID for a centered context window"),
+    window: int = Query(default=10, ge=1, le=50, description="Number of messages before and after around_id (1 to 50)"),
+    since: dt.datetime | None = Query(default=None, description="Inclusive lower bound on message sent_at (ISO-8601)"),
+    until: dt.datetime | None = Query(default=None, description="Inclusive upper bound on message sent_at (ISO-8601)"),
+    sender: str | None = Query(default=None, min_length=1, max_length=255, description="Filter by sender username"),
+    q: str | None = Query(
+        default=None, min_length=1, max_length=500, description="Case-insensitive literal substring filter"
+    ),
+    limit: int = Query(default=50, ge=1, le=200, description="Maximum number of messages to return (1 to 200)"),
     auth: AuthenticatedToken = Depends(require_scope("read")),
     conn: asyncpg.Connection = Depends(get_conn),
+) -> V1MessagesPage:
+    """Read messages from one accessible chat ordered chronologically by (sent_at, id)."""
+    return await get_user_chat_messages(
+        conn,
+        auth,
+        chat_id=chat_id,
+        before_id=before_id,
+        after_id=after_id,
+        around_id=around_id,
+        window=window,
+        since=since,
+        until=until,
+        sender=sender,
+        q=q,
+        limit=limit,
+    )
+
+
+async def search_user_chats(
+    conn: asyncpg.Connection, auth: AuthenticatedToken, body: V1SearchRequest
 ) -> V1SearchResponse:
     """Run rate-limited semantic search scoped in SQL to the caller's accessible archives."""
     if body.chat_id is not None:
@@ -533,12 +576,18 @@ async def _v1_search(
     )
 
 
-@v1.post("/chats/{chat_id}/ask")
-async def _v1_ask_chat(
-    body: V1AskRequest,
-    chat_id: int = PathParam(gt=0, description="Chat archive identifier"),
-    auth: AuthenticatedToken = Depends(require_scope("ask")),
+@v1.post("/search")
+async def _v1_search(
+    body: V1SearchRequest,
+    auth: AuthenticatedToken = Depends(require_scope("read")),
     conn: asyncpg.Connection = Depends(get_conn),
+) -> V1SearchResponse:
+    """Run rate-limited semantic search scoped in SQL to the caller's accessible archives."""
+    return await search_user_chats(conn, auth, body)
+
+
+async def ask_user_chat(
+    conn: asyncpg.Connection, auth: AuthenticatedToken, *, chat_id: int, body: V1AskRequest
 ) -> AskQuestion:
     """Answer a question over one accessible chat using the user's stored encrypted BYOK key."""
     await _require_chat_or_404(conn, auth, chat_id)
@@ -586,6 +635,17 @@ async def _v1_ask_chat(
         for result in debug["results"]
     ]
     return AskQuestion(response=resp, results=results, question_id=question_id)
+
+
+@v1.post("/chats/{chat_id}/ask")
+async def _v1_ask_chat(
+    body: V1AskRequest,
+    chat_id: int = PathParam(gt=0, description="Chat archive identifier"),
+    auth: AuthenticatedToken = Depends(require_scope("ask")),
+    conn: asyncpg.Connection = Depends(get_conn),
+) -> AskQuestion:
+    """Answer a question over one accessible chat using the user's stored encrypted BYOK key."""
+    return await ask_user_chat(conn, auth, chat_id=chat_id, body=body)
 
 
 @v1.get("/uploads")
