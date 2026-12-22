@@ -2,12 +2,13 @@ import os
 import time
 
 import asyncpg
+from padmy.migration import migrate_down, migrate_setup, migrate_up, verify_migration_files
 from piou import CommandGroup, Derived, Option, Password
 from tracktolib.pg import insert_many
 from tracktolib.utils import exec_cmd
 
 from polarsen.db.crypto import get_fernet, rotate_api_keys
-from polarsen.env import SQL_DIR, get_pg_password
+from polarsen.env import MIGRATIONS_DIR, SQL_DIR, get_pg_password
 from polarsen.logs import logs
 from polarsen.pg import get_conn
 from polarsen.utils import PgDatabase, PgHost, PgPassword, PgPort, PgUser, get_pg_url
@@ -20,7 +21,7 @@ CHAT_TYPES = [
 ]
 
 
-@db_group.command("setup", help="Generate embeddings for messages in discussions")
+@db_group.command("setup", help="Bootstrap a fresh database and apply pending padmy migrations")
 async def _setup_db(
     pg_host: str = PgHost,
     pg_port: int = PgPort,
@@ -46,23 +47,74 @@ async def _setup_db(
             logs.debug(f"Creating database {pg_database!r}...")
             exec_cmd(["createdb", pg_database])
 
-    # Create extensions and tables
-
+    # Bootstrap baseline SQL only on a fresh database, then apply versioned padmy migrations
     async with get_conn(f"{_pg_url_no_db}/{pg_database}", no_init=True) as conn:
-        for file in sorted(SQL_DIR.glob("*.sql")):
-            logs.debug(f"Executing {file}...")
-            sql = file.read_text()
-            file_start = time.time()
-            await conn.execute(sql)
-            file_duration = time.time() - file_start
-            if file_duration > 2:
-                logs.warning(f"File {file.name} took longer than expected ({file_duration:.2f}s > 2s)")
+        already_bootstrapped = await conn.fetchval("SELECT to_regclass('general.users') IS NOT NULL")
+        if not already_bootstrapped:
+            for file in sorted(SQL_DIR.glob("*.sql")):
+                logs.debug(f"Executing {file}...")
+                sql = file.read_text()
+                file_start = time.time()
+                await conn.execute(sql)
+                file_duration = time.time() - file_start
+                if file_duration > 2:
+                    logs.warning(f"File {file.name} took longer than expected ({file_duration:.2f}s > 2s)")
+
+        if MIGRATIONS_DIR.exists() and any(MIGRATIONS_DIR.glob("*-up.sql")):
+            await migrate_setup(conn)
+            await migrate_up(conn, MIGRATIONS_DIR)
 
         if not no_data:
             await insert_many(conn, "general.chat_types", CHAT_TYPES, on_conflict="ON CONFLICT DO NOTHING")
 
     duration = time.time() - start
     logs.info(f"Database setup completed, took {duration:.2f}s")
+
+
+@db_group.command("migrate-up", help="Apply pending padmy SQL migrations")
+async def _migrate_up(
+    pg_url=Derived(get_pg_url),
+    nb_migrations: int = Option(-1, "-n", "--nb-migrations", help="Number of migrations to apply (-1 for all)"),
+    lock_timeout: str | None = Option(None, "--lock-timeout", help="Optional lock_timeout (e.g. 5s)"),
+    statement_timeout: str | None = Option(None, "--statement-timeout", help="Optional statement_timeout"),
+):
+    """Ensure the padmy migration table exists and apply pending up migrations."""
+    async with get_conn(pg_url, no_init=True) as conn:
+        await migrate_setup(conn)
+        await migrate_up(
+            conn,
+            MIGRATIONS_DIR,
+            nb_migrations=nb_migrations,
+            lock_timeout=lock_timeout,
+            statement_timeout=statement_timeout,
+        )
+
+
+@db_group.command("migrate-down", help="Rollback applied padmy SQL migrations")
+async def _migrate_down(
+    pg_url=Derived(get_pg_url),
+    nb_rollbacks: int | None = Option(None, "-n", "--nb-rollbacks", help="Number of migrations to roll back"),
+    migration_id: str | None = Option(None, "-m", "--migration-id", help="Target migration ID to roll back to"),
+    lock_timeout: str | None = Option(None, "--lock-timeout", help="Optional lock_timeout (e.g. 5s)"),
+    statement_timeout: str | None = Option(None, "--statement-timeout", help="Optional statement_timeout"),
+):
+    """Roll back applied migrations in sql/migrations/."""
+    async with get_conn(pg_url, no_init=True) as conn:
+        await migrate_down(
+            conn,
+            MIGRATIONS_DIR,
+            nb_migrations=nb_rollbacks,
+            migration_id=migration_id,
+            lock_timeout=lock_timeout,
+            statement_timeout=statement_timeout,
+        )
+
+
+@db_group.command("verify-migrations", help="Verify padmy migration file ordering and headers")
+def _verify_migrations():
+    """Verify migration chain headers in sql/migrations/ without touching a database."""
+    verify_migration_files(MIGRATIONS_DIR)
+    logs.info("Migration files verified successfully")
 
 
 async def rotate_user_api_keys(conn: asyncpg.Connection) -> int:

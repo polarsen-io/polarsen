@@ -312,8 +312,7 @@ async def run_group_messages(
             SELECT distinct cm.sent_at::date as d
             from general.chat_messages cm
             where cm.chat_id = $1
-              and $2::date is null
-               or cm.sent_at::date >= $2
+              and ($2::date is null or cm.sent_at::date >= $2)
             order by d
             """,
             chat_id,
@@ -369,21 +368,25 @@ async def run_group_messages(
             for discussion in track(
                 discussions, disable=not show_progress, show_speed=True, description="Discussions..."
             ):
+                valid_ids = [msg_id for msg_id in discussion["ids"] if msg_id not in invalid_ids]
+                if not valid_ids:
+                    logs.warning(f"Skipping discussion {discussion['title']!r} with no valid message IDs")
+                    continue
                 _group = MessageGroup(
                     chat_id=chat_id,
                     group_method_id=_method_id,
                     summary=discussion["summary"],
                     title=discussion["title"],
-                    internal_code=get_unique_identifier(discussion["ids"], _day.isoformat() + str(run_id)),
+                    internal_code=get_unique_identifier(valid_ids, _day.isoformat() + str(run_id)),
                     meta=group_meta,
                     run_id=run_id,
                 )
                 _group_id = await _group.upsert(conn)
                 _group_messages = (
-                    MessageGroupChat(chat_id=chat_id, group_id=_group_id, msg_id=msg_id) for msg_id in discussion["ids"]
+                    MessageGroupChat(chat_id=chat_id, group_id=_group_id, msg_id=msg_id) for msg_id in valid_ids
                 )
                 await MessageGroupChat.bulk_save(conn, _group_messages)
-                if len(discussion["ids"]) < NB_MIN_MESSAGES:
+                if len(valid_ids) < NB_MIN_MESSAGES:
                     logs.warning(f"Discussion {discussion['title']} has less than {NB_MIN_MESSAGES} messages")
 
         nb_discussions += len(discussions)

@@ -1,6 +1,7 @@
 import datetime as dt
 import json
 
+import psycopg
 import pytest
 from tracktolib.pg_sync import insert_many
 
@@ -58,6 +59,22 @@ def test_search_close_messages(loop, engine, monkeypatch, vectors, query_vec, ex
         insert_many(cur, "general.chat_users", [chat_user, other_user])
         insert_many(cur, "general.chat_messages", [foreign_msg])
         insert_many(cur, "ai.message_group_methods", [method])
+        # Seed an identical-vector group in other_chat to verify search stays scoped to chat_id
+        other_group = gen_message_group(
+            chat_id=other_chat["id"],
+            group_method_id=method["id"],
+            title="FOREIGN_GROUP",
+            summary="Summary FOREIGN_GROUP",
+            meta={"day": DEFAULT_DATETIME.strftime("%Y-%m-%d")},
+        )
+        other_link = gen_message_group_chat(
+            group_id=other_group["id"], chat_id=other_chat["id"], msg_id=foreign_msg["id"]
+        )
+        insert_many(cur, "ai.message_groups", [other_group])
+        insert_many(cur, "ai.message_group_chats", [other_link])
+        insert_many(
+            cur, "ai.mistral_group_embeddings", [{"group_id": other_group["id"], "embedding": json.dumps(query_vec)}]
+        )
         for idx, (title, vec) in enumerate(vectors):
             group = gen_message_group(
                 chat_id=chat["id"],
@@ -73,12 +90,17 @@ def test_search_close_messages(loop, engine, monkeypatch, vectors, query_vec, ex
                 sent_at=DEFAULT_DATETIME + dt.timedelta(minutes=idx),
             )
             link = gen_message_group_chat(group_id=group["id"], chat_id=chat["id"], msg_id=msg["id"])
-            # Link a foreign-chat message to verify the search query scopes messages to g.chat_id
-            foreign_link = gen_message_group_chat(group_id=group["id"], chat_id=chat["id"], msg_id=foreign_msg["id"])
             insert_many(cur, "ai.message_groups", [group])
             insert_many(cur, "general.chat_messages", [msg])
-            insert_many(cur, "ai.message_group_chats", [link, foreign_link])
+            insert_many(cur, "ai.message_group_chats", [link])
             insert_many(cur, "ai.mistral_group_embeddings", [{"group_id": group["id"], "embedding": json.dumps(vec)}])
+            if idx == 0:
+                foreign_link = gen_message_group_chat(
+                    group_id=group["id"], chat_id=chat["id"], msg_id=foreign_msg["id"]
+                )
+                with pytest.raises(psycopg.errors.ForeignKeyViolation):
+                    with engine.transaction():
+                        insert_many(cur, "ai.message_group_chats", [foreign_link])
     engine.commit()
 
     async def fake_embed(_question, **_kwargs):

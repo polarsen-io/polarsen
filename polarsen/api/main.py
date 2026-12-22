@@ -1,4 +1,5 @@
 import os
+import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
@@ -202,7 +203,7 @@ async def _upload_chat(
     content = await _read_export_body(request, max_bytes=max_bytes)
     get_hash, update_hash = compute_md5()
 
-    file_path = f"{user_id}/{filename}"
+    file_path = f"{user_id}/{uuid.uuid4().hex}-{filename}"
 
     _chat_type = await conn.fetchrow(
         """

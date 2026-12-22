@@ -1025,6 +1025,21 @@ wheels = [
 ]
 
 [[package]]
+name = "padmy"
+version = "0.35.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "asyncpg" },
+    { name = "piou" },
+    { name = "pyyaml" },
+    { name = "tracktolib" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/57/c8/4aece716a731c9f3d3cce0e2ba57ac7c37e96c9d451fad38ecbec1f27bd1/padmy-0.35.0.tar.gz", hash = "sha256:7c5560e388931d3293eb3f53c5506b7487c5d2c32c16a567f2ff0aea049d98ae", size = 48394, upload-time = "2026-12-02T10:02:14.476Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/29/9a/d8c1843484ba50d93798c6795c7da6c39973d783b156c9a82db2ceafd3d4/padmy-0.35.0-py3-none-any.whl", hash = "sha256:48eaf2dc1da78bbf6952fea139b050f004ecb12c70c2f70d3c5da55eef90b01f", size = 55164, upload-time = "2026-12-02T10:02:13.448Z" },
+]
+
+[[package]]
 name = "padwan-ai"
 version = "0.19.0"
 source = { registry = "https://pypi.org/simple" }
@@ -1094,6 +1109,7 @@ bump = [
 ]
 cli = [
     { name = "botocore" },
+    { name = "padmy" },
     { name = "sentry-sdk" },
 ]
 default = [
@@ -1117,6 +1133,7 @@ dev = [
     { name = "minio" },
     { name = "msgspec" },
     { name = "niquests" },
+    { name = "padmy" },
     { name = "padwan-ai" },
     { name = "piou" },
     { name = "pre-commit" },
@@ -1149,6 +1166,7 @@ api = [
 bump = [{ name = "commitizen", specifier = ">=4.20.1" }]
 cli = [
     { name = "botocore", specifier = ">=1.44.22" },
+    { name = "padmy", specifier = ">=0.35.0" },
     { name = "sentry-sdk", specifier = ">=3.1.0" },
 ]
 default = [
@@ -1172,6 +1190,7 @@ dev = [
     { name = "minio", specifier = ">=7.2.20" },
     { name = "msgspec", specifier = ">=0.23.0" },
     { name = "niquests", specifier = ">=3.21.3" },
+    { name = "padmy", specifier = ">=0.35.0" },
     { name = "padwan-ai", specifier = ">=0.19.0" },
     { name = "piou", specifier = ">=0.38.4" },
     { name = "pre-commit", specifier = ">=4.7.0" },

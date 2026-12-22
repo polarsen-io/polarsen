@@ -83,6 +83,7 @@ _GET_USER_CHATS_QUERY = textwrap.dedent(
         where chat_id = general.chats.id
         ) as _last_msg on true
     where created_by = $1
+      and NOT quarantined
     ORDER BY name desc
     """
 )
@@ -107,6 +108,7 @@ async def get_user_uploads(conn: asyncpg.Connection, user_id: int) -> list[ChatU
         FROM general.chat_uploads cu
         left join general.chat_types ct on cu.chat_type_id = ct.id
         WHERE user_id = $1
+          AND NOT cu.superseded
         ORDER BY created_at desc
         """,
         user_id,

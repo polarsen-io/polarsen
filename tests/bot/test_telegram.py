@@ -335,8 +335,36 @@ def test_callback_guards_and_rate_limit_error_handler(monkeypatch):
     monkeypatch.setattr(bot, "give_feedback", _give_feedback)
 
     ok_bool = _FakeResponse(200, msgspec.json.encode({"ok": True, "result": True}))
-    session = _FakeSession([ok_bool, ok_bool])
+    session = _FakeSession([ok_bool, ok_bool, ok_bool, ok_bool])
     client = TelegramClient(_TOKEN, session=session)
+
+    # Stale selected_chat_id must be cleared on load and ignored on callback
+    async def _fetch_user(_tg_id: int):
+        return {
+            "id": 1,
+            "first_name": "A",
+            "last_name": None,
+            "api_keys": {},
+            "meta": {"selected_chat_id": 999},
+            "chats": [{"id": 10, "name": "Mine", "cutoff_date": "2026-01-01"}],
+            "uploads": [],
+        }
+
+    monkeypatch.setattr(User, "fetch_user", staticmethod(_fetch_user))
+    asyncio.run(user.load())
+    assert user.selected_chat_id is None
+
+    stale_chat = TgUpdate(
+        update_id=4,
+        callback_query=TgCallbackQuery(
+            id="q4",
+            from_=TgUser(id=1),
+            data="select-chat-999",
+            message=TgMessage(message_id=4, chat=TgChat(id=1), date=1),
+        ),
+    )
+    asyncio.run(bot.handle_callback_queries(client, stale_chat))
+    assert user.selected_chat_id is None and saved == []
 
     # Invalid feedback payload must not reach API
     bad_fb = TgUpdate(

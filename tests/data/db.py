@@ -98,10 +98,15 @@ class Chat(TypedDict):
     internal_code: str
     name: str
     created_by: int
+    quarantined: NotRequired[bool]
     meta: NotRequired[dict | None]
 
 
-def gen_chat(created_by: int, meta: dict | None | NotSet = NOT_SET) -> Chat:
+def gen_chat(
+    created_by: int,
+    meta: dict | None | NotSet = NOT_SET,
+    quarantined: bool | NotSet = NOT_SET,
+) -> Chat:
     _id = Fake.id()
     _name = Fake.unique.name()
     _data: Chat = {
@@ -112,6 +117,8 @@ def gen_chat(created_by: int, meta: dict | None | NotSet = NOT_SET) -> Chat:
     }
     if not is_not_set(meta):
         _data["meta"] = meta
+    if not is_not_set(quarantined):
+        _data["quarantined"] = quarantined
     return _data
 
 

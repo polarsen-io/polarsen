@@ -296,7 +296,20 @@ async def handle_callback_queries(client: TelegramClient, update: TgUpdate) -> N
             else:
                 logs.warning("Query message is not accessible, cannot reply with API key request.")
     elif query.data.startswith(CallbackPrefix.chat.value):
-        selected_chat_id = int(query.data.removeprefix(CallbackPrefix.chat.value))
+        raw_chat_id = query.data.removeprefix(CallbackPrefix.chat.value)
+        if not raw_chat_id.isdigit():
+            logs.warning(f"Ignoring invalid chat callback payload: {query.data!r}")
+            return
+        selected_chat_id = int(raw_chat_id)
+        if not any(chat["id"] == selected_chat_id for chat in user.chats):
+            logs.warning(f"Ignoring unavailable chat callback {selected_chat_id} for user {user.telegram_id}")
+            if _is_accessible_message(query.message):
+                await client.edit_message_text(
+                    query.message.chat.id,
+                    query.message.message_id,
+                    user.t("no_chat_selected"),
+                )
+            return
         user.selected_chat_id = selected_chat_id
         if _is_accessible_message(query.message):
             await client.edit_message_text(
