@@ -15,10 +15,12 @@ ARG PROJECT_MODE
 RUN --mount=type=cache,target=/root/.cache/uv,id=uv-${PROJECT_MODE} \
     --mount=type=bind,source=uv.lock,target=uv.lock \
     --mount=type=bind,source=pyproject.toml,target=pyproject.toml \
-    uv sync --locked --no-install-project --no-dev ${UV_PARAMS}
+    --mount=type=bind,source=packages/polarsen-cli/pyproject.toml,target=packages/polarsen-cli/pyproject.toml \
+    uv sync --locked --no-install-workspace --no-dev ${UV_PARAMS}
 
 # Copy project files
 COPY pyproject.toml uv.lock ./
+COPY packages/polarsen-cli/pyproject.toml packages/polarsen-cli/pyproject.toml
 
 # Install the project to system Python
 RUN --mount=type=cache,target=/root/.cache/uv \

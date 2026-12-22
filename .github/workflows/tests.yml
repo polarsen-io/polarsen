@@ -42,3 +42,23 @@ jobs:
         - name: Run tests
           run: |
             ./bin/tests.sh
+
+  run-cli-tests:
+    runs-on: ubuntu-latest
+
+    steps:
+        - name: Checkout
+          uses: actions/checkout@v5
+
+        - name: Setup UV
+          uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
+          with:
+            version: "latest"
+
+        - name: Run CLI checks and tests
+          run: |
+            uv sync --locked --package polarsen-cli
+            uv run --no-sync ruff check packages/polarsen-cli/src packages/polarsen-cli/tests
+            uv run --no-sync ty check --project packages/polarsen-cli
+            uv run --no-sync pytest -c packages/polarsen-cli/pyproject.toml packages/polarsen-cli/tests
+            uv run --no-sync polarsen version

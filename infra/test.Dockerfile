@@ -18,9 +18,11 @@ WORKDIR /app
 RUN --mount=type=cache,target=/root/.cache/uv,id=uv-tests \
     --mount=type=bind,source=uv.lock,target=uv.lock \
     --mount=type=bind,source=pyproject.toml,target=pyproject.toml \
-    uv sync --locked --no-install-project ${UV_PARAMS}
+    --mount=type=bind,source=packages/polarsen-cli/pyproject.toml,target=packages/polarsen-cli/pyproject.toml \
+    uv sync --locked --no-install-workspace ${UV_PARAMS}
 
 COPY pyproject.toml uv.lock /app/
+COPY packages/polarsen-cli/pyproject.toml /app/packages/polarsen-cli/pyproject.toml
 
 # Install the project to system Python
 RUN --mount=type=cache,target=/root/.cache/uv \
