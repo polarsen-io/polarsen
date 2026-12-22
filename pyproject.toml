@@ -87,6 +87,7 @@ filterwarnings = [
 [tool.ruff]
 line-length = 120
 target-version = "py312"
+extend-exclude = ["packages"]
 
 
 [tool.ruff.lint]
@@ -153,3 +154,6 @@ change_type_order = ["feat", "fix", "perf", "docs", "test", "chore"]
 [tool.uv]
 exclude-newer = "3 days"  # keep in sync with Renovate minimumReleaseAge
 exclude-newer-package = { piou = "1 day", padwan-ai = "1 day" }
+
+[tool.uv.workspace]
+members = ["packages/*"]

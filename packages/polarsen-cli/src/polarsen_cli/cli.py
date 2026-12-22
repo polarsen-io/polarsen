@@ -1,0 +1,360 @@
+from getpass import getpass
+from pathlib import Path
+import sys
+from typing import cast
+
+from piou import Cli, CommandGroup, Option
+
+from polarsen_cli import __version__
+from polarsen_cli.auth import StoredToken, clear_token, load_token, save_token
+from polarsen_cli.client import PolarsenAPIError, PolarsenClient
+from polarsen_cli.config import resolve_base_url
+from polarsen_cli.mcp_bridge import run_stdio_bridge
+from polarsen_cli.models import AISource, TokenScope
+from polarsen_cli.output import emit, fail
+
+__all__ = ("cli", "run")
+
+_VALID_SOURCES: frozenset[str] = frozenset({"openai", "mistral", "gemini", "grok", "self_hosted"})
+_VALID_SCOPES: frozenset[str] = frozenset({"read", "ask", "upload", "keys", "tokens"})
+
+cli = Cli(description="User and agent CLI + stdio MCP bridge for the Polarsen /v1 API")
+
+chats_group = CommandGroup("chats", help="Inspect accessible chat archives")
+keys_group = CommandGroup("keys", help="Manage BYOK LLM provider API keys")
+tokens_group = CommandGroup("tokens", help="Manage personal API tokens")
+
+cli.add_command_group(chats_group)
+cli.add_command_group(keys_group)
+cli.add_command_group(tokens_group)
+
+
+def _require_client(base_url: str | None = None) -> PolarsenClient:
+    token = load_token()
+    if token is None:
+        fail("Not authenticated. Run `polarsen login` or set POLARSEN_TOKEN.", code="unauthorized")
+    try:
+        return PolarsenClient(token=token, base_url=base_url)
+    except ValueError as exc:
+        fail(str(exc), code="invalid_value")
+
+
+def _handle_api_error(exc: PolarsenAPIError) -> None:
+    fail(exc.message, code=exc.error_code or f"http_{exc.status_code}")
+
+
+@cli.command("version", help="Show the CLI version")
+def _version() -> None:
+    emit({"version": __version__})
+
+
+@cli.command("login", help="Store a personal API token (pls_...) after verifying it against /v1/me")
+def _login(
+    token: str | None = Option(None, "--token", help="Personal API token (prefer --token-stdin or prompt)"),
+    token_stdin: bool = Option(False, "--token-stdin", help="Read the personal API token from stdin"),
+    base_url: str | None = Option(None, "--base-url", help="Polarsen API base URL"),
+    no_verify: bool = Option(False, "--no-verify", help="Save the token without verifying against /v1/me"),
+    pretty: bool = Option(False, "--pretty", help="Pretty-print JSON output"),
+) -> None:
+    raw = (
+        sys.stdin.read().strip()
+        if token_stdin
+        else (token.strip() if token else getpass("Polarsen PAT (pls_...): ").strip())
+    )
+    if not raw:
+        fail("Personal API token must not be empty", code="invalid_value")
+    resolved_base = resolve_base_url(base_url)
+    stored = StoredToken(access_token=raw, base_url=resolved_base)
+    user_info = None
+    if not no_verify:
+        try:
+            with PolarsenClient(token=stored, base_url=resolved_base) as client:
+                user_info = client.me()
+        except PolarsenAPIError as exc:
+            _handle_api_error(exc)
+    save_token(stored)
+    emit(
+        {
+            "status": "ok",
+            "base_url": resolved_base,
+            "verified": not no_verify,
+            "user_id": user_info.user_id if user_info else None,
+            "scopes": user_info.scopes if user_info else None,
+        },
+        pretty=pretty,
+    )
+
+
+@cli.command("logout", help="Delete the locally stored personal API token")
+def _logout() -> None:
+    emit({"status": "ok", "removed": clear_token()})
+
+
+@cli.command("me", help="Show the authenticated user and token scope metadata")
+def _me(
+    base_url: str | None = Option(None, "--base-url", help="Polarsen API base URL"),
+    pretty: bool = Option(False, "--pretty", help="Pretty-print JSON output"),
+) -> None:
+    try:
+        with _require_client(base_url) as client:
+            emit(client.me(), pretty=pretty)
+    except PolarsenAPIError as exc:
+        _handle_api_error(exc)
+
+
+@cli.command("models", help="List supported AI models")
+def _models(
+    base_url: str | None = Option(None, "--base-url", help="Polarsen API base URL"),
+    pretty: bool = Option(False, "--pretty", help="Pretty-print JSON output"),
+) -> None:
+    try:
+        with _require_client(base_url) as client:
+            emit(client.models(), pretty=pretty)
+    except PolarsenAPIError as exc:
+        _handle_api_error(exc)
+
+
+@chats_group.command("list", help="List accessible chat archives")
+def _chats_list(
+    base_url: str | None = Option(None, "--base-url", help="Polarsen API base URL"),
+    pretty: bool = Option(False, "--pretty", help="Pretty-print JSON output"),
+) -> None:
+    try:
+        with _require_client(base_url) as client:
+            emit(client.list_chats(), pretty=pretty)
+    except PolarsenAPIError as exc:
+        _handle_api_error(exc)
+
+
+@chats_group.command("get", help="Show details for one chat archive")
+def _chats_get(
+    chat_id: int = Option(..., help="Chat archive ID"),
+    base_url: str | None = Option(None, "--base-url", help="Polarsen API base URL"),
+    pretty: bool = Option(False, "--pretty", help="Pretty-print JSON output"),
+) -> None:
+    try:
+        with _require_client(base_url) as client:
+            emit(client.get_chat(chat_id), pretty=pretty)
+    except PolarsenAPIError as exc:
+        _handle_api_error(exc)
+
+
+@cli.command("messages", help="Read messages from one chat archive")
+def _messages(
+    chat_id: int = Option(..., help="Chat archive ID"),
+    before_id: int | None = Option(None, "--before-id", help="Cursor: messages before this ID"),
+    after_id: int | None = Option(None, "--after-id", help="Cursor: messages after this ID"),
+    around_id: int | None = Option(None, "--around-id", help="Anchor message ID for context window"),
+    window: int = Option(10, "--window", help="Context window size around --around-id"),
+    since: str | None = Option(None, "--since", help="ISO-8601 lower bound on sent_at"),
+    until: str | None = Option(None, "--until", help="ISO-8601 upper bound on sent_at"),
+    sender: str | None = Option(None, "--sender", help="Filter by sender username"),
+    q: str | None = Option(None, "-q", "--query", help="Literal substring search inside messages"),
+    limit: int = Option(50, "--limit", help="Maximum messages to return (1-200)"),
+    base_url: str | None = Option(None, "--base-url", help="Polarsen API base URL"),
+    pretty: bool = Option(False, "--pretty", help="Pretty-print JSON output"),
+) -> None:
+    try:
+        with _require_client(base_url) as client:
+            page = client.get_messages(
+                chat_id,
+                before_id=before_id,
+                after_id=after_id,
+                around_id=around_id,
+                window=window if around_id is not None else None,
+                since=since,
+                until=until,
+                sender=sender,
+                q=q,
+                limit=limit,
+            )
+            emit(page, pretty=pretty)
+    except PolarsenAPIError as exc:
+        _handle_api_error(exc)
+
+
+@cli.command("search", help="Run semantic search across accessible chat archives")
+def _search(
+    query: str = Option(..., help="Semantic search query"),
+    chat_id: int | None = Option(None, "--chat-id", help="Restrict search to one chat archive ID"),
+    limit: int = Option(5, "--limit", help="Maximum groups to return (1-20)"),
+    base_url: str | None = Option(None, "--base-url", help="Polarsen API base URL"),
+    pretty: bool = Option(False, "--pretty", help="Pretty-print JSON output"),
+) -> None:
+    if not 1 <= limit <= 20:
+        fail("--limit must be between 1 and 20", code="invalid_value")
+    try:
+        with _require_client(base_url) as client:
+            emit(client.search(query, chat_id=chat_id, limit=limit), pretty=pretty)
+    except PolarsenAPIError as exc:
+        _handle_api_error(exc)
+
+
+@cli.command("ask", help="Ask a RAG question over one chat archive")
+def _ask(
+    chat_id: int = Option(..., help="Chat archive ID"),
+    question: str = Option(..., help="Question to ask"),
+    model: str = Option("gpt-4.1", "--model", help="AI model name"),
+    limit: int = Option(5, "--limit", help="Number of context groups (1-10)"),
+    base_url: str | None = Option(None, "--base-url", help="Polarsen API base URL"),
+    pretty: bool = Option(False, "--pretty", help="Pretty-print JSON output"),
+) -> None:
+    if not 1 <= limit <= 10:
+        fail("--limit must be between 1 and 10", code="invalid_value")
+    try:
+        with _require_client(base_url) as client:
+            emit(client.ask(chat_id, question, model=model, limit=limit), pretty=pretty)
+    except PolarsenAPIError as exc:
+        _handle_api_error(exc)
+
+
+@cli.command("upload", help="Upload a chat export file for ingestion")
+def _upload(
+    file_path: Path = Option(..., help="Path to export file (e.g. Telegram result.json)"),
+    filename: str | None = Option(None, "--filename", help="Override upload filename"),
+    chat_type: str = Option("telegram", "--chat-type", help="Archive chat type"),
+    mime_type: str = Option("application/json", "--mime-type", help="Upload MIME type"),
+    base_url: str | None = Option(None, "--base-url", help="Polarsen API base URL"),
+    pretty: bool = Option(False, "--pretty", help="Pretty-print JSON output"),
+) -> None:
+    try:
+        with _require_client(base_url) as client:
+            emit(
+                client.upload_file(file_path, filename=filename, chat_type=chat_type, mime_type=mime_type),
+                pretty=pretty,
+            )
+    except FileNotFoundError as exc:
+        fail(str(exc), code="not_found")
+    except PolarsenAPIError as exc:
+        _handle_api_error(exc)
+
+
+@cli.command("uploads", help="List active chat export uploads and their ingestion status")
+def _uploads(
+    base_url: str | None = Option(None, "--base-url", help="Polarsen API base URL"),
+    pretty: bool = Option(False, "--pretty", help="Pretty-print JSON output"),
+) -> None:
+    try:
+        with _require_client(base_url) as client:
+            emit(client.list_uploads(), pretty=pretty)
+    except PolarsenAPIError as exc:
+        _handle_api_error(exc)
+
+
+@keys_group.command("list", help="Show which BYOK provider API keys are configured (status only)")
+def _keys_list(
+    base_url: str | None = Option(None, "--base-url", help="Polarsen API base URL"),
+    pretty: bool = Option(False, "--pretty", help="Pretty-print JSON output"),
+) -> None:
+    try:
+        with _require_client(base_url) as client:
+            emit(client.list_keys(), pretty=pretty)
+    except PolarsenAPIError as exc:
+        _handle_api_error(exc)
+
+
+@keys_group.command("set", help="Set or rotate a BYOK provider API key")
+def _keys_set(
+    source: str = Option(..., help="Provider name: openai, mistral, gemini, grok, or self_hosted"),
+    api_key_stdin: bool = Option(False, "--api-key-stdin", help="Read the provider API key from stdin"),
+    base_url: str | None = Option(None, "--base-url", help="Polarsen API base URL"),
+    pretty: bool = Option(False, "--pretty", help="Pretty-print JSON output"),
+) -> None:
+    if source not in _VALID_SOURCES:
+        fail(f"Invalid source {source!r}; expected one of {sorted(_VALID_SOURCES)}", code="invalid_value")
+    raw_key = sys.stdin.read().strip() if api_key_stdin else getpass(f"{source} API key: ").strip()
+    if not raw_key:
+        fail("API key must not be empty", code="invalid_value")
+    try:
+        with _require_client(base_url) as client:
+            emit(client.set_key(cast(AISource, source), raw_key), pretty=pretty)
+    except PolarsenAPIError as exc:
+        _handle_api_error(exc)
+
+
+@keys_group.command("delete", help="Delete a stored BYOK provider API key")
+def _keys_delete(
+    source: str = Option(..., help="Provider name: openai, mistral, gemini, grok, or self_hosted"),
+    base_url: str | None = Option(None, "--base-url", help="Polarsen API base URL"),
+    pretty: bool = Option(False, "--pretty", help="Pretty-print JSON output"),
+) -> None:
+    if source not in _VALID_SOURCES:
+        fail(f"Invalid source {source!r}; expected one of {sorted(_VALID_SOURCES)}", code="invalid_value")
+    try:
+        with _require_client(base_url) as client:
+            emit(client.delete_key(cast(AISource, source)), pretty=pretty)
+    except PolarsenAPIError as exc:
+        _handle_api_error(exc)
+
+
+@tokens_group.command("list", help="List personal API tokens for your account")
+def _tokens_list(
+    include_revoked: bool = Option(False, "--include-revoked", help="Include revoked tokens"),
+    base_url: str | None = Option(None, "--base-url", help="Polarsen API base URL"),
+    pretty: bool = Option(False, "--pretty", help="Pretty-print JSON output"),
+) -> None:
+    try:
+        with _require_client(base_url) as client:
+            emit(client.list_tokens(include_revoked=include_revoked), pretty=pretty)
+    except PolarsenAPIError as exc:
+        _handle_api_error(exc)
+
+
+@tokens_group.command("create", help="Create an attenuated personal API token")
+def _tokens_create(
+    name: str = Option(..., help="Human-readable token name"),
+    scopes: str = Option("read", "--scopes", help="Comma-separated scopes (read,ask,upload,keys,tokens)"),
+    chat_ids: str | None = Option(None, "--chat-ids", help="Optional comma-separated chat ID allowlist"),
+    expires_in_days: int | None = Option(None, "--expires-in-days", help="Optional lifetime in days (1-3650)"),
+    base_url: str | None = Option(None, "--base-url", help="Polarsen API base URL"),
+    pretty: bool = Option(False, "--pretty", help="Pretty-print JSON output"),
+) -> None:
+    raw_scopes = [s.strip() for s in scopes.split(",") if s.strip()]
+    if not raw_scopes or any(s not in _VALID_SCOPES for s in raw_scopes):
+        fail(
+            f"Invalid scopes {scopes!r}; expected comma-separated subset of {sorted(_VALID_SCOPES)}",
+            code="invalid_value",
+        )
+    parsed_scopes = [cast(TokenScope, s) for s in raw_scopes]
+    allowed_chats: list[int] | None = None
+    if chat_ids is not None:
+        try:
+            allowed_chats = [int(part.strip()) for part in chat_ids.split(",") if part.strip()]
+        except ValueError:
+            fail(f"Invalid --chat-ids {chat_ids!r}; expected comma-separated integers", code="invalid_value")
+    try:
+        with _require_client(base_url) as client:
+            created = client.create_token(
+                name=name,
+                scopes=parsed_scopes,
+                allowed_chat_ids=allowed_chats,
+                expires_in_days=expires_in_days,
+            )
+            emit(created, pretty=pretty)
+    except PolarsenAPIError as exc:
+        _handle_api_error(exc)
+
+
+@tokens_group.command("revoke", help="Revoke one personal API token by ID")
+def _tokens_revoke(
+    token_id: int = Option(..., help="Token ID to revoke"),
+    base_url: str | None = Option(None, "--base-url", help="Polarsen API base URL"),
+    pretty: bool = Option(False, "--pretty", help="Pretty-print JSON output"),
+) -> None:
+    try:
+        with _require_client(base_url) as client:
+            emit(client.revoke_token(token_id), pretty=pretty)
+    except PolarsenAPIError as exc:
+        _handle_api_error(exc)
+
+
+@cli.command("mcp", help="Run a stdio-to-Streamable-HTTP MCP bridge against /mcp")
+def _mcp(
+    base_url: str | None = Option(None, "--base-url", help="Polarsen API base URL"),
+) -> None:
+    with _require_client(base_url) as client:
+        run_stdio_bridge(client, sys.stdin, sys.stdout)
+
+
+def run() -> None:
+    cli.run()
