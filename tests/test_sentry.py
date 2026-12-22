@@ -41,6 +41,21 @@ ASK_URL = "http://api:5050/chats/1/ask?api_key=sk-secret&question=hello"
             },
             id="telegram-token-breadcrumb",
         ),
+        pytest.param(
+            {
+                "message": "Bearer pls_abcdefghijklmnopqrstuvwxyz123456",
+                "logentry": {"formatted": "tok=pls_abcdefghijklmnopqrstuvwxyz123456"},
+                "exception": {"values": [{"value": "bad pls_abcdefghijklmnopqrstuvwxyz123456"}]},
+                "breadcrumbs": {"values": [{"message": "Auth failed for pls_abcdefghijklmnopqrstuvwxyz123456"}]},
+            },
+            {
+                "message": "Bearer pls_<redacted>",
+                "logentry": {"formatted": "tok=pls_<redacted>"},
+                "exception": {"values": [{"value": "bad pls_<redacted>"}]},
+                "breadcrumbs": {"values": [{"message": "Auth failed for pls_<redacted>"}]},
+            },
+            id="pat-scrubbing",
+        ),
         pytest.param({"message": "boom"}, {"message": "boom"}, id="no-request"),
     ],
 )

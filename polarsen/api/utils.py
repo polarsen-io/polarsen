@@ -49,6 +49,7 @@ class ErrorCode(Enum):
     # Auth
     invalid_login = "invalid_login"
     invalid_token = "invalid_token"
+    missing_api_key = "missing_api_key"
     user_not_found = "user_not_found"
     email_taken = "email_taken"
     username_taken = "username_taken"

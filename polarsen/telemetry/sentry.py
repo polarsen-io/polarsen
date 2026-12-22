@@ -15,21 +15,34 @@ except ImportError:
 capture_exception = None
 
 _BOT_TOKEN_RE = re.compile(r"bot\d+(?::|%3[Aa])[A-Za-z0-9_-]+")
+_PAT_RE = re.compile(r"pls_[A-Za-z0-9_-]{16,}")
 
 
-def _scrub_telegram_token(text: str) -> str:
-    """Replace Telegram bot tokens in URLs or log messages."""
-    return _BOT_TOKEN_RE.sub("bot<redacted>", text)
+def _scrub_secrets(text: str) -> str:
+    """Replace Telegram bot tokens and personal API tokens in URLs or log messages."""
+    return _PAT_RE.sub("pls_<redacted>", _BOT_TOKEN_RE.sub("bot<redacted>", text))
 
 
 def _strip_query(url: str) -> str:
-    """Return a URL without its query string or Telegram bot token."""
-    return _scrub_telegram_token(url.split("?", 1)[0])
+    """Return a URL without its query string or embedded secrets."""
+    return _scrub_secrets(url.split("?", 1)[0])
 
 
 def scrub_event(event: "Event", _hint: "Hint") -> "Event":
-    """Drop query strings and bodies: they carry API keys and user questions (e.g. /chats/{id}/ask)."""
+    """Drop query strings, bodies, and embedded secrets across request, messages, exceptions, and breadcrumbs."""
     event_map = cast(dict[str, object], event)
+    if isinstance(msg := event_map.get("message"), str):
+        event_map["message"] = _scrub_secrets(msg)
+    logentry = event_map.get("logentry")
+    if isinstance(logentry, dict):
+        for key in ("formatted", "message"):
+            if isinstance(logentry.get(key), str):
+                logentry[key] = _scrub_secrets(logentry[key])
+    exc_info = event_map.get("exception")
+    if isinstance(exc_info, dict):
+        for val in exc_info.get("values", []):
+            if isinstance(val, dict) and isinstance(val.get("value"), str):
+                val["value"] = _scrub_secrets(val["value"])
     request = event_map.get("request")
     if isinstance(request, dict):
         request.pop("query_string", None)
@@ -45,9 +58,9 @@ def scrub_event(event: "Event", _hint: "Hint") -> "Event":
 
 
 def scrub_breadcrumb(crumb: "Breadcrumb", _hint: "BreadcrumbHint") -> "Breadcrumb":
-    """Drop query strings and Telegram bot tokens from HTTP and logging breadcrumbs."""
+    """Drop query strings and secrets from HTTP and logging breadcrumbs."""
     if isinstance(crumb.get("message"), str):
-        crumb["message"] = _scrub_telegram_token(crumb["message"])
+        crumb["message"] = _scrub_secrets(crumb["message"])
     data = crumb.get("data")
     if isinstance(data, dict):
         data.pop("http.query", None)

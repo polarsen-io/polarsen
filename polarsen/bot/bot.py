@@ -7,7 +7,7 @@ from typing import TypeGuard
 from niquests import AsyncSession
 
 from polarsen.logs import logs
-from .data import User, UserState, ask_question, give_feedback, upload_chat
+from .data import MissingApiKeyError, User, UserState, ask_question, give_feedback, upload_chat
 from .env import API_URI, api_headers
 from .html import escape_html, sanitize_html
 from .intl import TranslateFn
@@ -67,11 +67,11 @@ async def handle_message(client: TelegramClient, update: TgUpdate) -> None:
     msg = message.text
 
     if user.state == UserState.AWAITING_API_KEY:
-        if not msg:
+        if not msg or not msg.strip():
             await client.reply(message, user.t("api_key_empty_error"))
             return
         logs.debug(f"User {user.id} is setting API key for {user.selected_model_source} ")
-        user.api_keys[user.selected_model_source] = msg
+        await user.save_api_key(user.selected_model_source, msg.strip())
         user.state = UserState.NORMAL
         await client.reply(message, user.t("api_key_saved").format(source=user.selected_model_source.title()))
         return
@@ -101,22 +101,22 @@ async def handle_message(client: TelegramClient, update: TgUpdate) -> None:
         if user.selected_model is None:
             await client.reply(message, user.t("no_model_selected"))
             return
-        if user.selected_model_api_key is None:
-            resp, markup = _ask_api_key_prompt(user)
-            await client.reply(message, resp, reply_markup=markup)
-            user.state = UserState.AWAITING_API_KEY
-            return
-
         if user.id is None:
             raise ValueError("User ID is not set. Please load the user from the database.")
         logs.debug(f"User {user.id} is asking question {msg}")
-        resp = await ask_question(
-            chat_id=user.selected_chat_id,
-            model=user.selected_model,
-            api_key=user.selected_model_api_key,
-            question=msg,
-            user_id=user.id,
-        )
+        try:
+            resp = await ask_question(
+                chat_id=user.selected_chat_id,
+                model=user.selected_model,
+                question=msg,
+                user_id=user.id,
+            )
+        except MissingApiKeyError:
+            user.api_keys.pop(user.selected_model_source, None)
+            resp_prompt, markup = _ask_api_key_prompt(user)
+            await client.reply(message, resp_prompt, reply_markup=markup)
+            user.state = UserState.AWAITING_API_KEY
+            return
         response = resp["response"]
         question_id = resp["question_id"]
         user.set_last_question(question_id=question_id, results=resp["results"], response=response)

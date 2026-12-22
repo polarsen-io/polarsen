@@ -6,7 +6,32 @@ from pydantic import BaseModel, field_validator
 from polarsen.common.utils import AISource
 from .data import UserMeta
 
-__all__ = ("AIModel", "AskQuestion", "Chat", "ChatType", "ChatUpload", "EmbeddingResult", "NewUser", "Status", "User")
+__all__ = (
+    "AIModel",
+    "ApiKeyPayload",
+    "AskQuestion",
+    "Chat",
+    "ChatType",
+    "ChatUpload",
+    "EmbeddingResult",
+    "NewUser",
+    "Status",
+    "User",
+)
+
+
+class ApiKeyPayload(BaseModel):
+    api_key: str
+
+    @field_validator("api_key")
+    @classmethod
+    def _validate_api_key(cls, value: str) -> str:
+        stripped = value.strip()
+        if not stripped:
+            raise ValueError("API key must not be empty")
+        if any(ord(c) < 0x20 or ord(c) == 0x7F for c in stripped):
+            raise ValueError("Invalid control character in API key")
+        return stripped
 
 
 class NewUser(BaseModel):

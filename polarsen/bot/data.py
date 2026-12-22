@@ -15,7 +15,11 @@ from .env import API_URI, api_headers
 from .intl import i18n
 from .telegram import TgUser, redact_telegram_token
 
-__all__ = ("User", "UserState", "ask_question", "give_feedback", "upload_chat")
+__all__ = ("MissingApiKeyError", "User", "UserState", "ask_question", "give_feedback", "upload_chat")
+
+
+class MissingApiKeyError(Exception):
+    """Raised when the server has no stored BYOK API key for the requested model provider."""
 
 
 class UserState(Enum):
@@ -74,12 +78,11 @@ class User:
             meta["selected_chat_id"] = self.selected_chat_id
         if self.selected_model is not None:
             meta["selected_model"] = self.selected_model
-        api_keys: dict[str, str] = {k: v for k, v in self.api_keys.items()}
+        # Omit api_keys so profile/meta flushes never overwrite keys mutated outside the bot
         return {
             "telegram_id": f"user{self.telegram_id}",
             "first_name": self.first_name,
             "last_name": self.last_name,
-            "api_keys": api_keys,
             "meta": meta,
         }
 
@@ -87,6 +90,22 @@ class User:
         logs.debug(f"Saving user {self.telegram_id!r}")
         _user = await self.fetch_save_user(self.data)
         self.id = _user["id"]
+        self.api_keys = {k: v for k, v in (_user.get("api_keys") or {}).items() if is_valid_source(k)}
+
+    async def save_api_key(self, source: AISource, api_key: str) -> None:
+        """Persist a single provider API key immediately via the dedicated key endpoint."""
+        if self.id is None:
+            await self.save()
+        if self.id is None:
+            raise ValueError("User ID is not set. Unable to save API key.")
+        async with AsyncSession() as session:
+            resp = await session.put(
+                f"{API_URI}/users/{self.id}/keys/{source}",
+                json={"api_key": api_key},
+                headers=api_headers(),
+            )
+        _check_response(resp)
+        self.api_keys[source] = api_key
 
     @staticmethod
     async def save_all_users():
@@ -169,10 +188,18 @@ def _decode_response[T](resp: niquests.Response, response_type: type[T]) -> T:
     return msgspec.json.decode(_check_response(resp), type=response_type)
 
 
-async def ask_question(chat_id: int, question: str, model: str, api_key: str, user_id: int) -> models.AskQuestion:
-    params = {"question": question, "model": model, "api_key": api_key, "user_id": str(user_id)}
+async def ask_question(chat_id: int, question: str, model: str, user_id: int) -> models.AskQuestion:
+    """Ask a question; the API resolves the user's live encrypted BYOK key server-side."""
+    params = {"question": question, "model": model, "user_id": str(user_id)}
     async with AsyncSession() as session:
         resp = await session.get(f"{API_URI}/chats/{chat_id}/ask", params=params, headers=api_headers())
+    if resp.status_code == HTTPStatus.BAD_REQUEST and resp.content:
+        try:
+            body = msgspec.json.decode(resp.content)
+        except msgspec.DecodeError:
+            body = None
+        if isinstance(body, dict) and body.get("error_code") == "missing_api_key":
+            raise MissingApiKeyError(str(body.get("reason") or "Missing API key"))
     return _decode_response(resp, models.AskQuestion)
 
 

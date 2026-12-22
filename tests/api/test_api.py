@@ -240,3 +240,74 @@ class TestUsers:
             body = resp.json()
             expected_id = users[query_key]["id"] if query_key in users else None
             assert (body["id"] if body else None) == expected_id
+
+    def test_api_key_endpoints_and_bot_flush_preserve_keys(self, client, engine):
+        """Dedicated key endpoints mutate atomically and bot bulk flushes without api_keys never overwrite them."""
+        user = gen_user(telegram_id="user-byok")
+        with engine.cursor() as cur:
+            insert_many(cur, "general.users", [user])
+        engine.commit()
+
+        assert (
+            client.put(f"/users/{user['id']}/keys/openai", json={"api_key": "sk-openai-1"}).status_code == HTTPStatus.OK
+        )
+        assert (
+            client.put(f"/users/{user['id']}/keys/mistral", json={"api_key": "sk-mistral-1"}).status_code
+            == HTTPStatus.OK
+        )
+        assert (
+            client.put(f"/users/{user['id']}/keys/openai", json={"api_key": "   "}).status_code
+            == HTTPStatus.UNPROCESSABLE_ENTITY
+        )
+        assert client.put("/users/999999/keys/openai", json={"api_key": "sk-none"}).status_code == HTTPStatus.NOT_FOUND
+
+        # Simulate bot shutdown User.save_all_users() flushing meta without api_keys
+        bulk = client.post(
+            "/users/bulk",
+            json=[{"telegram_id": user["telegram_id"], "meta": {"selected_model": "gpt-4.1"}}],
+        )
+        assert bulk.status_code == HTTPStatus.OK, bulk.text
+
+        fetched = client.get("/users", params={"telegram_id": user["telegram_id"]}).json()
+        assert fetched["api_keys"] == {"openai": "sk-openai-1", "mistral": "sk-mistral-1"}
+
+        assert client.delete(f"/users/{user['id']}/keys/openai").status_code == HTTPStatus.OK
+        fetched_after = client.get("/users", params={"telegram_id": user["telegram_id"]}).json()
+        assert fetched_after["api_keys"] == {"mistral": "sk-mistral-1"}
+
+    def test_ask_resolves_live_key_after_rotation_and_deletion(self, client, engine, monkeypatch):
+        """Server-side key lookup honors rotation and blocks asks immediately after key deletion."""
+        from tests.data.db import gen_chat
+
+        user = gen_user(telegram_id="user-live-key")
+        chat = gen_chat(created_by=user["id"])
+        with engine.cursor() as cur:
+            insert_many(cur, "general.users", [user])
+            insert_many(cur, "general.chats", [chat])
+        engine.commit()
+
+        seen_keys: list[str] = []
+
+        class _CaptureSession:
+            async def ask_rag(self, **_kwargs):
+                return "ok", {"results": []}
+
+        def _fake_get_session(*, model_name, api_key, rag_api_key):
+            seen_keys.append(api_key)
+            return _CaptureSession()
+
+        monkeypatch.setattr("polarsen.api.main.ChatSession.get_session", _fake_get_session)
+
+        params = {"question": "hi", "user_id": user["id"], "model": "gpt-4.1"}
+        assert client.get(f"/chats/{chat['id']}/ask", params=params).status_code == HTTPStatus.BAD_REQUEST
+
+        assert client.put(f"/users/{user['id']}/keys/openai", json={"api_key": "sk-v1"}).status_code == HTTPStatus.OK
+        assert client.get(f"/chats/{chat['id']}/ask", params=params).status_code == HTTPStatus.OK
+        assert client.put(f"/users/{user['id']}/keys/openai", json={"api_key": "sk-v2"}).status_code == HTTPStatus.OK
+        assert client.get(f"/chats/{chat['id']}/ask", params=params).status_code == HTTPStatus.OK
+        assert seen_keys == ["sk-v1", "sk-v2"]
+
+        assert client.delete(f"/users/{user['id']}/keys/openai").status_code == HTTPStatus.OK
+        deleted_resp = client.get(f"/chats/{chat['id']}/ask", params=params)
+        assert deleted_resp.status_code == HTTPStatus.BAD_REQUEST
+        assert deleted_resp.json()["error_code"] == "missing_api_key"
