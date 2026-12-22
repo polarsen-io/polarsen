@@ -47,10 +47,10 @@ async def _setup_db(
             logs.debug(f"Creating database {pg_database!r}...")
             exec_cmd(["createdb", pg_database])
 
-    # Bootstrap baseline SQL only on a fresh database, then apply versioned padmy migrations
+    # Run idempotent root sql/*.sql until public.migration exists, then apply pending padmy migrations
     async with get_conn(f"{_pg_url_no_db}/{pg_database}", no_init=True) as conn:
-        already_bootstrapped = await conn.fetchval("SELECT to_regclass('general.users') IS NOT NULL")
-        if not already_bootstrapped:
+        already_migrated = await conn.fetchval("SELECT to_regclass('public.migration') IS NOT NULL")
+        if not already_migrated:
             for file in sorted(SQL_DIR.glob("*.sql")):
                 logs.debug(f"Executing {file}...")
                 sql = file.read_text()
@@ -79,7 +79,24 @@ async def _migrate_up(
     statement_timeout: str | None = Option(None, "--statement-timeout", help="Optional statement_timeout"),
 ):
     """Ensure the padmy migration table exists and apply pending up migrations."""
+    if nb_migrations == 0 or nb_migrations < -1:
+        raise ValueError("--nb-migrations must be -1 or a positive integer")
     async with get_conn(pg_url, no_init=True) as conn:
+        has_migration_table = await conn.fetchval("SELECT to_regclass('public.migration') IS NOT NULL")
+        if not has_migration_table:
+            baseline_ready = await conn.fetchval(
+                """
+                SELECT to_regclass('general.chats') IS NOT NULL
+                   AND EXISTS (
+                       SELECT 1 FROM information_schema.columns
+                       WHERE table_schema = 'general'
+                         AND table_name = 'chat_uploads'
+                         AND column_name = 'error_count'
+                   )
+                """
+            )
+            if not baseline_ready:
+                raise RuntimeError("Database baseline is incomplete; run `polarsen db setup` before `migrate-up`.")
         await migrate_setup(conn)
         await migrate_up(
             conn,
@@ -95,16 +112,25 @@ async def _migrate_down(
     pg_url=Derived(get_pg_url),
     nb_rollbacks: int | None = Option(None, "-n", "--nb-rollbacks", help="Number of migrations to roll back"),
     migration_id: str | None = Option(None, "-m", "--migration-id", help="Target migration ID to roll back to"),
+    all_migrations: bool = Option(False, "--all", help="Roll back every applied migration (destructive)"),
     lock_timeout: str | None = Option(None, "--lock-timeout", help="Optional lock_timeout (e.g. 5s)"),
     statement_timeout: str | None = Option(None, "--statement-timeout", help="Optional statement_timeout"),
 ):
     """Roll back applied migrations in sql/migrations/."""
+    selected = sum((nb_rollbacks is not None, migration_id is not None, all_migrations))
+    if selected != 1:
+        raise ValueError("Specify exactly one of --nb-rollbacks, --migration-id, or --all")
+    if nb_rollbacks is not None and nb_rollbacks <= 0:
+        raise ValueError("--nb-rollbacks must be a positive integer")
+    if migration_id is not None and not migration_id.strip():
+        raise ValueError("--migration-id must not be empty")
+
     async with get_conn(pg_url, no_init=True) as conn:
         await migrate_down(
             conn,
             MIGRATIONS_DIR,
-            nb_migrations=nb_rollbacks,
-            migration_id=migration_id,
+            nb_migrations=None if all_migrations else nb_rollbacks,
+            migration_id=migration_id.strip() if migration_id is not None else None,
             lock_timeout=lock_timeout,
             statement_timeout=statement_timeout,
         )
