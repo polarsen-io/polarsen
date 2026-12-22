@@ -1,11 +1,13 @@
--- Description: Scope chats, participants, messages, replies, and groups per owner archive
+-- Prev-file: 
+-- Author: julien@polarsen.io
+-- Description: Scope chats, participants, messages, replies, and discussion groups per owner archive
 
-BEGIN;
+SET LOCAL lock_timeout = '5s';
 
 -- 1. Archive identity = (created_by, chat_type_id, internal_code) for active (non-quarantined) archives
 ALTER TABLE general.chats
-    ADD COLUMN IF NOT EXISTS chat_type_id INT NOT NULL DEFAULT 0 REFERENCES general.chat_types,
-    ADD COLUMN IF NOT EXISTS quarantined BOOLEAN NOT NULL DEFAULT FALSE;
+    ADD COLUMN IF NOT EXISTS chat_type_id INT     NOT NULL DEFAULT 0 REFERENCES general.chat_types,
+    ADD COLUMN IF NOT EXISTS quarantined  BOOLEAN NOT NULL DEFAULT FALSE;
 
 ALTER TABLE general.chat_uploads
     ADD COLUMN IF NOT EXISTS superseded BOOLEAN NOT NULL DEFAULT FALSE;
@@ -309,7 +311,7 @@ WHERE NOT is_cycle
 ORDER BY COALESCE(reply_to_id, id), depth
 );
 
--- Table, column, index, and constraint comments
+-- Table, column, index, view, and constraint comments
 COMMENT ON VIEW general.message_replies_view IS 'View to get all messages in the threads, with depth.';
 COMMENT ON COLUMN general.chats.chat_type_id IS 'Chat source platform (FK to general.chat_types) scoping archive identity.';
 COMMENT ON COLUMN general.chats.quarantined IS 'TRUE for legacy ambiguous multi-uploader archives hidden from access, workers, and re-imports.';
@@ -329,5 +331,3 @@ COMMENT ON CONSTRAINT message_group_chats_group_same_chat_fkey ON ai.message_gro
 COMMENT ON CONSTRAINT message_group_chats_msg_same_chat_fkey ON ai.message_group_chats IS 'Restricts group links to messages belonging to the same archive.';
 COMMENT ON COLUMN general.user_chats.chat_user_id IS 'Owner participant row in this archive; NULL when the owner never posted.';
 COMMENT ON CONSTRAINT user_chats_user_same_chat_fkey ON general.user_chats IS 'Restricts non-null chat_user_id links to participants in the same archive.';
-
-COMMIT;

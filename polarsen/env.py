@@ -69,6 +69,7 @@ PG_DATABASE = os.getenv("PG_DATABASE", "polarsen")
 PG_DSN = os.getenv("PG_DSN")
 
 SQL_DIR = Path(os.getenv("SQL_DIR", _cur_dir.parent / "sql"))
+MIGRATIONS_DIR = Path(os.getenv("MIGRATIONS_DIR", SQL_DIR / "migrations"))
 
 # Mistral
 MISTRAL_API_KEY = os.getenv("MISTRAL_API_KEY")

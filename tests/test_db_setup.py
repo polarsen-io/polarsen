@@ -39,6 +39,7 @@ def test_createdb_receives_database_name_as_argv(tmp_path: Path, database_name: 
         mock.patch("polarsen.cli.db.get_conn", _fake_get_conn),
         mock.patch("polarsen.cli.db.set_pg_env", return_value=nullcontext()),
         mock.patch("polarsen.cli.db.SQL_DIR", tmp_path),
+        mock.patch("polarsen.cli.db.MIGRATIONS_DIR", tmp_path / "migrations"),
     ):
         asyncio.run(
             _setup_db(
@@ -53,3 +54,11 @@ def test_createdb_receives_database_name_as_argv(tmp_path: Path, database_name: 
 
     assert not marker_path.exists()
     assert args_path.read_text().splitlines() == [db_name]
+
+
+def test_padmy_migration_files_are_valid():
+    """Ensure every migration in sql/migrations has valid padmy chain headers and up/down pairs."""
+    from padmy.migration import verify_migration_files
+    from polarsen.env import MIGRATIONS_DIR
+
+    assert verify_migration_files(MIGRATIONS_DIR) == []
