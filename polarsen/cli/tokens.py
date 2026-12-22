@@ -2,12 +2,7 @@ import datetime as dt
 
 from piou import CommandGroup, Derived, Option
 
-from polarsen.db.tokens import (
-    DEFAULT_TOKEN_SCOPES,
-    create_user_token,
-    list_user_tokens,
-    revoke_user_token,
-)
+from polarsen.db.tokens import DEFAULT_TOKEN_SCOPES, UserToken
 from polarsen.pg import get_conn
 from polarsen.utils import get_pg_url
 
@@ -43,7 +38,7 @@ async def create_token_cmd(
         expires_at = dt.datetime.now(dt.UTC) + dt.timedelta(days=expires_days)
 
     async with get_conn(pg_url) as conn:
-        created = await create_user_token(
+        created = await UserToken.create(
             conn,
             user_id=user_id,
             name=name,
@@ -66,7 +61,7 @@ async def list_tokens_cmd(
 ):
     """List personal API token metadata for a user."""
     async with get_conn(pg_url) as conn:
-        records = await list_user_tokens(conn, user_id=user_id, include_revoked=include_revoked)
+        records = await UserToken.list_for_user(conn, user_id=user_id, include_revoked=include_revoked)
 
     if not records:
         print(f"No tokens found for user {user_id}.")
@@ -96,7 +91,7 @@ async def revoke_token_cmd(
 ):
     """Revoke an active personal API token by ID."""
     async with get_conn(pg_url) as conn:
-        revoked = await revoke_user_token(conn, token_id=token_id, user_id=user_id)
+        revoked = await UserToken.revoke(conn, token_id=token_id, user_id=user_id)
     if not revoked:
         print(f"Token {token_id} was not found or is already revoked.")
         return

@@ -4,14 +4,7 @@ from contextlib import nullcontext
 import pytest
 from tracktolib.pg_sync import fetch_one, insert_many
 
-from polarsen.db.tokens import (
-    TOKEN_PREFIX,
-    create_user_token,
-    hash_token,
-    list_user_tokens,
-    revoke_user_token,
-    verify_user_token,
-)
+from polarsen.db.tokens import TOKEN_PREFIX, UserToken
 from tests.data.db import gen_user
 
 
@@ -33,7 +26,7 @@ def test_token_verification(engine, aengine, loop, case, expected_valid):
 
     async def _run():
         expires_at = dt.datetime.now(dt.UTC) - dt.timedelta(minutes=1) if case == "expired" else None
-        created = await create_user_token(
+        created = await UserToken.create(
             aengine,
             user_id=owner["id"],
             name="cli-laptop",
@@ -43,7 +36,7 @@ def test_token_verification(engine, aengine, loop, case, expected_valid):
         )
         assert created.token.startswith(TOKEN_PREFIX)
         if case == "revoked":
-            assert await revoke_user_token(aengine, created.record.id, user_id=owner["id"]) is True
+            assert await UserToken.revoke(aengine, created.record.id, user_id=owner["id"]) is True
         candidate = (
             "internal-shared-secret"
             if case == "non-pat"
@@ -51,7 +44,7 @@ def test_token_verification(engine, aengine, loop, case, expected_valid):
             if case == "unknown-pat"
             else created.token
         )
-        auth = await verify_user_token(aengine, candidate)
+        auth = await UserToken.verify(aengine, candidate)
         return created, auth
 
     created, auth = loop.run_until_complete(_run())
@@ -61,7 +54,7 @@ def test_token_verification(engine, aengine, loop, case, expected_valid):
         created.record.id,
     )
     assert row is not None
-    assert row["token_hash"] == hash_token(created.token)
+    assert row["token_hash"] == UserToken.hash_token(created.token)
     assert created.token not in row["token_hash"] and created.token != row["token_prefix"]
 
     if expected_valid:
@@ -82,12 +75,12 @@ def test_revoke_and_list_enforce_owner(engine, aengine, loop):
     engine.commit()
 
     async def _run():
-        created = await create_user_token(aengine, user_id=owner["id"], name="mcp")
-        assert await revoke_user_token(aengine, created.record.id, user_id=other["id"]) is False
-        assert await verify_user_token(aengine, created.token) is not None
-        assert await revoke_user_token(aengine, created.record.id, user_id=owner["id"]) is True
-        active = await list_user_tokens(aengine, owner["id"])
-        all_tokens = await list_user_tokens(aengine, owner["id"], include_revoked=True)
+        created = await UserToken.create(aengine, user_id=owner["id"], name="mcp")
+        assert await UserToken.revoke(aengine, created.record.id, user_id=other["id"]) is False
+        assert await UserToken.verify(aengine, created.token) is not None
+        assert await UserToken.revoke(aengine, created.record.id, user_id=owner["id"]) is True
+        active = await UserToken.list_for_user(aengine, owner["id"])
+        all_tokens = await UserToken.list_for_user(aengine, owner["id"], include_revoked=True)
         return active, all_tokens
 
     active, all_tokens = loop.run_until_complete(_run())
@@ -114,7 +107,7 @@ def test_create_user_token_validation(engine, aengine, loop, name, scopes, allow
     ctx = pytest.raises(ValueError) if expect_error else nullcontext()
     with ctx:
         loop.run_until_complete(
-            create_user_token(aengine, user_id=owner["id"], name=name, scopes=scopes, allowed_chat_ids=allowed_chat_ids)
+            UserToken.create(aengine, user_id=owner["id"], name=name, scopes=scopes, allowed_chat_ids=allowed_chat_ids)
         )
 
 
@@ -137,7 +130,7 @@ def test_token_dependencies_and_chat_allowlist(engine, aengine, loop):
 
     async def _run():
         # Include foreign_chat in allowed_chat_ids so ownership check is actually exercised
-        created = await create_user_token(
+        created = await UserToken.create(
             aengine,
             user_id=owner["id"],
             name="scoped",

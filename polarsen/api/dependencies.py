@@ -10,7 +10,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from polarsen import env
 from polarsen.db.chat import check_access_to_chat
-from polarsen.db.tokens import AuthenticatedToken, TokenScope, verify_user_token
+from polarsen.db.tokens import AuthenticatedToken, TokenScope, UserToken
 from polarsen.logs import logs
 from polarsen.s3_utils import get_s3_client as _get_s3_client
 
@@ -113,7 +113,7 @@ async def require_user_token(
             detail="Missing personal API token",
             headers={"WWW-Authenticate": "Bearer"},
         )
-    auth = await verify_user_token(conn, credentials.credentials)
+    auth = await UserToken.verify(conn, credentials.credentials)
     if auth is None:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
