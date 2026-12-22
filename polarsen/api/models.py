@@ -1,6 +1,17 @@
+from collections.abc import Iterable
 import datetime as dt
 from typing import Literal, TypedDict
 
+from padwan_ai import (
+    GEMINI_MODELS,
+    GROK_MODELS,
+    MISTRAL_MODELS,
+    OPENAI_CHAT_MODELS,
+    GeminiClient,
+    GrokClient,
+    MistralClient,
+    OpenAIClient,
+)
 from pydantic import BaseModel, field_validator
 
 from polarsen.common.utils import AISource
@@ -14,6 +25,7 @@ __all__ = (
     "ChatType",
     "ChatUpload",
     "EmbeddingResult",
+    "MODELS",
     "NewUser",
     "Status",
     "User",
@@ -104,3 +116,22 @@ class Status(TypedDict):
 
 
 ChatType = Literal["telegram"]
+
+_NON_CHAT_TOKENS: tuple[str, ...] = ("transcribe", "nano-banana", "-ocr", "-moderation", "-fim-", "code-agent")
+
+
+def _chat_models(source: AISource, names: Iterable[str], deprecated: Iterable[str]) -> list[AIModel]:
+    excluded = set(deprecated)
+    return [
+        AIModel(source=source, name=name)
+        for name in sorted(names)
+        if name not in excluded and not any(tok in name for tok in _NON_CHAT_TOKENS)
+    ]
+
+
+MODELS: list[AIModel] = [
+    *_chat_models("gemini", GEMINI_MODELS, GeminiClient._deprecations),
+    *_chat_models("openai", OPENAI_CHAT_MODELS, OpenAIClient._deprecations),
+    *_chat_models("mistral", MISTRAL_MODELS, MistralClient._deprecations),
+    *_chat_models("grok", GROK_MODELS, GrokClient._deprecations),
+]

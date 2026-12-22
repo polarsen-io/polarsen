@@ -21,7 +21,18 @@ from polarsen.s3_utils import s3_delete_object, s3_file_upload
 from polarsen.utils import compute_md5
 from .data import Question as QuestionDB, User as UserDB, check_access_to_chat
 from .dependencies import connect_pg, get_client, get_conn, get_s3_client, require_internal_api_token
-from .models import AIModel, ApiKeyPayload, AskQuestion, ChatType, ChatUpload, EmbeddingResult, NewUser, Status, User
+from .models import (
+    AIModel,
+    ApiKeyPayload,
+    AskQuestion,
+    ChatType,
+    ChatUpload,
+    EmbeddingResult,
+    MODELS,
+    NewUser,
+    Status,
+    User,
+)
 from .utils import APIException, ErrorCode, get_user
 
 
@@ -317,30 +328,6 @@ async def _update_question(question_id: int, feedback: str, conn=Depends(get_con
     """Update a question with feedback."""
     await QuestionDB.update_feedback(conn, question_id, feedback)
     return Status(status="ok", message=f"Updated question {question_id} with feedback '{feedback}'.")
-
-
-MODELS: list[AIModel] = [
-    # Gemini models
-    AIModel(source="gemini", name="gemini-2.5-pro"),
-    AIModel(source="gemini", name="gemini-2.5-flash"),
-    AIModel(source="gemini", name="gemini-2.5-flash (thinking)"),
-    AIModel(source="gemini", name="gemini-2.5-flash-lite-preview-06-17"),
-    AIModel(source="gemini", name="gemini-2.5-flash-preview-05-20 (thinking)"),
-    # GPT models
-    AIModel(source="openai", name="gpt-4.1"),
-    AIModel(source="openai", name="gpt-4.1-mini"),
-    AIModel(source="openai", name="gpt-4.1-nano"),
-    # Mistral models
-    AIModel(source="mistral", name="magistral-medium-latest"),
-    AIModel(source="mistral", name="mistral-saba-latest"),
-    AIModel(source="mistral", name="mistral-large-latest"),
-    AIModel(source="mistral", name="ministral-3b-latest"),
-    AIModel(source="mistral", name="ministral-8b-latest"),
-    AIModel(source="mistral", name="mistral-medium-latest"),
-    AIModel(source="mistral", name="open-mistral-nemo"),
-    # Grok models
-    AIModel(source="grok", name="grok-3-mini"),
-]
 
 
 @internal.get("/models", tags=[CHAT_TAG])
