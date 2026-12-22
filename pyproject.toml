@@ -43,7 +43,7 @@ default = [
 
 
 llms = [
-    "padwan-ai>=0.19.0",
+    "padwan-ai>=0.21.0",
 ]
 
 api = [
@@ -152,4 +152,4 @@ change_type_order = ["feat", "fix", "perf", "docs", "test", "chore"]
 
 [tool.uv]
 exclude-newer = "3 days"  # keep in sync with Renovate minimumReleaseAge
-exclude-newer-package = { piou = "1 day" }
+exclude-newer-package = { piou = "1 day", padwan-ai = "1 day" }

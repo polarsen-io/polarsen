@@ -416,10 +416,13 @@ class TelegramClient:
         text: str,
         *,
         parse_mode: str | None = None,
+        reply_markup: ReplyMarkup | None = None,
     ) -> None:
         payload: dict[str, object] = {"chat_id": chat_id, "message_id": message_id, "text": text}
         if parse_mode is not None:
             payload["parse_mode"] = parse_mode
+        if reply_markup is not None:
+            payload["reply_markup"] = reply_markup
         await self._call("editMessageText", payload)
 
     async def edit_message_reply_markup(

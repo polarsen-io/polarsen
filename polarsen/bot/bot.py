@@ -275,6 +275,11 @@ async def handle_callback_queries(client: TelegramClient, update: TgUpdate) -> N
             await client.reply(query.message, user.t("feedback_received"))
         else:
             logs.warning("Query message is not accessible, cannot update feedback message.")
+    elif query.data.startswith(CallbackPrefix.provider.value):
+        provider = query.data.removeprefix(CallbackPrefix.provider.value) or None
+        resp, markup = await _select_ai(user, source=provider)
+        if _is_accessible_message(query.message):
+            await client.edit_message_text(query.message.chat.id, query.message.message_id, resp, reply_markup=markup)
     elif query.data.startswith(CallbackPrefix.model.value):
         model_name = query.data.removeprefix(CallbackPrefix.model.value)
         user.selected_model = model_name
@@ -392,6 +397,7 @@ def _fmt_summaries(summaries: list[EmbeddingResult]) -> str:
 
 
 class CallbackPrefix(Enum):
+    provider = "select-provider-"
     model = "select-model-"
     chat = "select-"
     feedback = "feedback-"
@@ -404,22 +410,42 @@ async def _select_chat(user: User) -> tuple[str, ReplyMarkup]:
     return user.t("select_chats_btn"), inline_keyboard(rows)
 
 
-async def _select_ai(user: User) -> tuple[str, ReplyMarkup]:
+async def _select_ai(user: User, source: str | None = None) -> tuple[str, ReplyMarkup]:
     async with AsyncSession() as session:
         resp = await session.get(f"{API_URI}/models", headers=api_headers())
         resp.raise_for_status()
     models = resp.json()
 
-    rows: list[list[tuple[str, str]]] = []
+    if source is None:
+        # Group by provider first so Telegram never exceeds its 100-button inline keyboard limit.
+        providers = list(dict.fromkeys(model["source"] for model in models))
+        active_source = user.selected_model_source if user.selected_model else None
+        rows = []
+        for prov in providers:
+            label = prov.title()
+            if prov == active_source:
+                label = f"✅ {label}"
+            if prov in user.api_keys:
+                label += " 🔑"
+            rows.append([(label, CallbackPrefix.provider.value + prov)])
+        return user.t("select_ai_btn"), inline_keyboard(rows)
+
+    rows = []
     for model in models:
+        if model["source"] != source:
+            continue
+        callback = CallbackPrefix.model.value + model["name"]
+        if len(callback.encode("utf-8")) > 64:
+            continue
         _name = model["name"]
         if _name == user.selected_model:
             _name = f"✅ {_name}"
         if model["source"] in user.api_keys:
             _name += " 🔑"
-        rows.append([(_name, CallbackPrefix.model.value + model["name"])])
+        rows.append([(_name, callback)])
+    rows.append([("← Back", CallbackPrefix.provider.value)])
 
-    return user.t("select_ai_btn"), inline_keyboard(rows)
+    return f"{user.t('select_ai_btn')} ({source.title()})", inline_keyboard(rows)
 
 
 def _ask_api_key_prompt(user: User) -> tuple[str, ReplyMarkup]:
