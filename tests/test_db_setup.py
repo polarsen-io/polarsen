@@ -11,9 +11,15 @@ from polarsen.cli.db import _migrate_down, _migrate_up, _setup_db
 
 
 @asynccontextmanager
+async def _fake_tx():
+    yield
+
+
+@asynccontextmanager
 async def _fake_get_conn(*_args, **_kwargs):
     conn = mock.AsyncMock()
     conn.fetchval.return_value = False
+    conn.transaction = mock.MagicMock(side_effect=_fake_tx)
     yield conn
 
 
@@ -65,26 +71,31 @@ def test_padmy_migration_files_are_valid():
 
 
 @pytest.mark.parametrize(
-    "has_migration_table,expect_sql_run",
+    "already_bootstrapped,expect_sql_run",
     [
-        pytest.param(False, True, id="fresh-or-interrupted-runs-baseline"),
-        pytest.param(True, False, id="migrated-skips-baseline"),
+        pytest.param(False, True, id="fresh-runs-baseline-in-tx"),
+        pytest.param(True, False, id="bootstrapped-skips-baseline"),
     ],
 )
-def test_setup_db_runs_baseline_only_before_migration_table(
-    tmp_path: Path, has_migration_table: bool, expect_sql_run: bool
-):
-    """setup re-runs idempotent sql/*.sql until public.migration exists, then skips them."""
+def test_setup_db_bootstraps_atomically(tmp_path: Path, already_bootstrapped: bool, expect_sql_run: bool):
+    """setup applies root sql/*.sql inside a single transaction on fresh DBs and skips them afterwards."""
     (tmp_path / "00-db.sql").write_text("SELECT 1;")
     executed: list[str] = []
+    tx_entered = False
     call_idx = 0
+
+    @asynccontextmanager
+    async def _track_tx():
+        nonlocal tx_entered
+        tx_entered = True
+        yield
 
     @asynccontextmanager
     async def _conn_ctx(*_args, **_kwargs):
         nonlocal call_idx
         conn = mock.AsyncMock()
-        # First conn checks pg_database exists (True); second checks public.migration exists.
-        conn.fetchval.return_value = True if call_idx == 0 else has_migration_table
+        conn.fetchval.return_value = True if call_idx == 0 else already_bootstrapped
+        conn.transaction = mock.MagicMock(side_effect=_track_tx)
         call_idx += 1
         conn.execute.side_effect = lambda sql: executed.append(sql)
         yield conn
@@ -106,6 +117,7 @@ def test_setup_db_runs_baseline_only_before_migration_table(
         )
 
     assert bool(executed) is expect_sql_run
+    assert tx_entered is expect_sql_run
 
 
 @pytest.mark.parametrize(
@@ -156,23 +168,23 @@ def test_migrate_down_requires_explicit_target(
 
 
 @pytest.mark.parametrize(
-    "nb_migrations,fetchvals,expected_exc",
+    "nb_migrations,baseline_ready,expected_exc",
     [
-        pytest.param(0, [True], pytest.raises(ValueError), id="zero"),
-        pytest.param(-2, [True], pytest.raises(ValueError), id="below-minus-one"),
-        pytest.param(-1, [False, False], pytest.raises(RuntimeError), id="incomplete-baseline-blocked"),
-        pytest.param(-1, [False, True], nullcontext(), id="complete-baseline-no-ledger"),
-        pytest.param(2, [True], nullcontext(), id="positive-count-with-ledger"),
+        pytest.param(0, True, pytest.raises(ValueError), id="zero"),
+        pytest.param(-2, True, pytest.raises(ValueError), id="below-minus-one"),
+        pytest.param(-1, False, pytest.raises(RuntimeError), id="incomplete-baseline-blocked"),
+        pytest.param(-1, True, nullcontext(), id="complete-baseline"),
+        pytest.param(2, True, nullcontext(), id="positive-count"),
     ],
 )
-def test_migrate_up_validates_count_and_baseline(nb_migrations: int, fetchvals: list[bool], expected_exc):
+def test_migrate_up_validates_count_and_baseline(nb_migrations: int, baseline_ready: bool, expected_exc):
     """migrate-up validates count and refuses to create public.migration before baseline completes."""
     migrate_setup_mock = mock.AsyncMock()
 
     @asynccontextmanager
     async def _conn_ctx(*_args, **_kwargs):
         conn = mock.AsyncMock()
-        conn.fetchval.side_effect = list(fetchvals)
+        conn.fetchval.return_value = baseline_ready
         yield conn
 
     with (

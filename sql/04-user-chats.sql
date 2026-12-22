@@ -8,8 +8,6 @@ CREATE TABLE IF NOT EXISTS general.user_chats
     created_at   timestamptz DEFAULT now()
 );
 
-BEGIN;
 ALTER TABLE general.user_chats
     DROP CONSTRAINT IF EXISTS unique_user_chats_idx,
     ADD CONSTRAINT unique_user_chats_idx UNIQUE (user_id, chat_id);
-COMMIT;

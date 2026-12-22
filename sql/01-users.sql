@@ -15,7 +15,6 @@ CREATE TABLE IF NOT EXISTS general.users
     created_at    timestamptz DEFAULT now()
 );
 
-BEGIN;
 ALTER TABLE general.users
     DROP CONSTRAINT IF EXISTS unique_users_idx,
     ADD CONSTRAINT unique_users_idx UNIQUE (internal_code),
@@ -27,7 +26,6 @@ ALTER TABLE general.users
     ADD CONSTRAINT telegram_id_valid CHECK ( length(telegram_id) < 100 ),
     DROP CONSTRAINT IF EXISTS internal_code_valid,
     ADD CONSTRAINT internal_code_valid CHECK ( length(internal_code) < 1000 );
-COMMIT;
 
 
 CREATE TABLE IF NOT EXISTS general.user_questions
