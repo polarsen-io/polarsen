@@ -1,6 +1,8 @@
+-- Prev-file: 1797972103-74181a3a-up.sql
+-- Author: julien@polarsen.io
 -- Description: Personal API tokens for user-scoped /v1 API and /mcp access
 
-BEGIN;
+SET LOCAL lock_timeout = '5s';
 
 CREATE TABLE IF NOT EXISTS general.user_tokens
 (
@@ -68,5 +70,3 @@ COMMENT ON CONSTRAINT user_tokens_scopes_valid ON general.user_tokens IS 'Requir
 COMMENT ON CONSTRAINT user_tokens_allowed_chats_valid ON general.user_tokens IS 'Disallows empty allowed_chat_ids arrays (use NULL for unrestricted owned chats).';
 COMMENT ON INDEX general.user_tokens_user_id_idx IS 'Speeds up listing and revoking tokens for a user.';
 COMMENT ON INDEX general.user_tokens_active_idx IS 'Speeds up lookups of active (non-revoked) tokens per user.';
-
-COMMIT;
