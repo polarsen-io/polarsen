@@ -12,11 +12,9 @@ CREATE TABLE IF NOT EXISTS ai.message_group_methods
     meta          JSONB
 );
 
-BEGIN;
 ALTER TABLE ai.message_group_methods
     DROP CONSTRAINT IF EXISTS unique_message_group_method_idx,
     ADD CONSTRAINT unique_message_group_method_idx UNIQUE (internal_code);
-COMMIT;
 
 CREATE TABLE IF NOT EXISTS ai.message_groups
 (
@@ -31,7 +29,6 @@ CREATE TABLE IF NOT EXISTS ai.message_groups
     chat_id         BIGINT      NOT NULL REFERENCES general.chats
 );
 
-BEGIN;
 ALTER TABLE ai.message_groups
     DROP CONSTRAINT IF EXISTS internal_code_valid,
     ADD CONSTRAINT internal_code_valid CHECK (length(internal_code) < 100),
@@ -41,7 +38,6 @@ ALTER TABLE ai.message_groups
     ADD CONSTRAINT title_valid CHECK (length(title) < 1000),
     DROP CONSTRAINT IF EXISTS unique_message_group_idx,
     ADD CONSTRAINT unique_message_group_idx UNIQUE (group_method_id, internal_code);
-COMMIT;
 
 
 CREATE TABLE IF NOT EXISTS ai.message_group_chats
@@ -53,11 +49,9 @@ CREATE TABLE IF NOT EXISTS ai.message_group_chats
     created_at timestamptz NOT NULL DEFAULT now()
 );
 
-BEGIN;
 ALTER TABLE ai.message_group_chats
     DROP CONSTRAINT IF EXISTS unique_message_group_chat_idx,
     ADD CONSTRAINT unique_message_group_chat_idx UNIQUE (group_id, msg_id);
-COMMIT;
 
 
 CREATE TABLE IF NOT EXISTS ai.mistral_group_embeddings

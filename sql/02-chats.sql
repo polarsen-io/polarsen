@@ -47,13 +47,11 @@ CREATE TABLE IF NOT EXISTS general.chat_messages
     deleted_at    TIMESTAMPTZ
 );
 
-BEGIN;
 ALTER TABLE general.chat_messages
     DROP CONSTRAINT IF EXISTS unique_message_idx,
     ADD CONSTRAINT unique_message_idx UNIQUE (chat_user_id, internal_code),
     DROP CONSTRAINT IF EXISTS unique_chat_group_idx,
     ADD CONSTRAINT unique_chat_group_idx UNIQUE (id, chat_id);
-COMMIT;
 
 
 
@@ -72,7 +70,6 @@ CREATE TABLE IF NOT EXISTS general.chat_uploads
     chat_type_id INT         NOT NULL REFERENCES general.chat_types
 );
 
-BEGIN;
 ALTER TABLE general.chat_uploads
     DROP CONSTRAINT IF EXISTS filename_valid,
     ADD CONSTRAINT filename_valid CHECK (LENGTH(filename) < 1000),
@@ -86,7 +83,6 @@ ALTER TABLE general.chat_uploads
     ADD CONSTRAINT processed_at_valid CHECK ((chat_id IS NULL) = (processed_at IS NULL)),
     DROP CONSTRAINT IF EXISTS unique_chat_uploads,
     ADD CONSTRAINT unique_chat_uploads UNIQUE (md5, user_id);
-COMMIT;
 
 
 -----------

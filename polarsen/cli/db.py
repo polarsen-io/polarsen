@@ -47,18 +47,19 @@ async def _setup_db(
             logs.debug(f"Creating database {pg_database!r}...")
             exec_cmd(["createdb", pg_database])
 
-    # Run idempotent root sql/*.sql until public.migration exists, then apply pending padmy migrations
+    # Apply root sql/*.sql atomically on a fresh database, then apply pending padmy migrations
     async with get_conn(f"{_pg_url_no_db}/{pg_database}", no_init=True) as conn:
-        already_migrated = await conn.fetchval("SELECT to_regclass('public.migration') IS NOT NULL")
-        if not already_migrated:
-            for file in sorted(SQL_DIR.glob("*.sql")):
-                logs.debug(f"Executing {file}...")
-                sql = file.read_text()
-                file_start = time.time()
-                await conn.execute(sql)
-                file_duration = time.time() - file_start
-                if file_duration > 2:
-                    logs.warning(f"File {file.name} took longer than expected ({file_duration:.2f}s > 2s)")
+        already_bootstrapped = await conn.fetchval("SELECT to_regclass('general.users') IS NOT NULL")
+        if not already_bootstrapped:
+            async with conn.transaction():
+                for file in sorted(SQL_DIR.glob("*.sql")):
+                    logs.debug(f"Executing {file}...")
+                    sql = file.read_text()
+                    file_start = time.time()
+                    await conn.execute(sql)
+                    file_duration = time.time() - file_start
+                    if file_duration > 2:
+                        logs.warning(f"File {file.name} took longer than expected ({file_duration:.2f}s > 2s)")
 
         if MIGRATIONS_DIR.exists() and any(MIGRATIONS_DIR.glob("*-up.sql")):
             await migrate_setup(conn)
@@ -82,21 +83,8 @@ async def _migrate_up(
     if nb_migrations == 0 or nb_migrations < -1:
         raise ValueError("--nb-migrations must be -1 or a positive integer")
     async with get_conn(pg_url, no_init=True) as conn:
-        has_migration_table = await conn.fetchval("SELECT to_regclass('public.migration') IS NOT NULL")
-        if not has_migration_table:
-            baseline_ready = await conn.fetchval(
-                """
-                SELECT to_regclass('general.chats') IS NOT NULL
-                   AND EXISTS (
-                       SELECT 1 FROM information_schema.columns
-                       WHERE table_schema = 'general'
-                         AND table_name = 'chat_uploads'
-                         AND column_name = 'error_count'
-                   )
-                """
-            )
-            if not baseline_ready:
-                raise RuntimeError("Database baseline is incomplete; run `polarsen db setup` before `migrate-up`.")
+        if not await conn.fetchval("SELECT to_regclass('general.users') IS NOT NULL"):
+            raise RuntimeError("Database is not bootstrapped; run `polarsen db setup` before `migrate-up`.")
         await migrate_setup(conn)
         await migrate_up(
             conn,
