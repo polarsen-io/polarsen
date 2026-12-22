@@ -25,8 +25,13 @@ Always set `SET LOCAL lock_timeout = '5s';` at the top and add `COMMENT ON` for 
 
 Once `sql/migrations/` grows past **~20 applied migrations**, fold the older migrations back into the root declarative `sql/*.sql` files so fresh installs stay fast and readable:
 
-1. **Precondition**: confirm every deployed environment (staging + prod) has applied all migrations slated for squashing (`SELECT file_name FROM public.migration ORDER BY file_ts DESC LIMIT 5`).
+1. **Precondition**: on every deployed environment (staging + prod), inspect the latest state per `file_id` and confirm every candidate migration is present with `migration_type = 'up'` (fail if any candidate `file_id` is missing or rolled back):
+   ```sql
+   SELECT DISTINCT ON (file_id) file_id, file_name, migration_type
+   FROM public.migration
+   ORDER BY file_id, id DESC;
+   ```
 2. **Fold into `sql/*.sql`**: apply the squashed DDL cleanly into the root `sql/00..05*.sql` files (keeping `COMMENT ON` and constraints aligned).
 3. **Keep the latest `N` (e.g. 3–5) migrations**: delete the squashed `*-{up,down}.sql` pairs from `sql/migrations/` and clear `-- Prev-file:` on the oldest kept migration so `padmy migrate verify-files` stays valid.
-4. **Prove equivalence**: build two temporary Postgres databases — `base` (`base sql/` + all base migrations) and `head` (`head sql/` + kept head migrations) — dump `general` and `ai` with `padmy dump`, and assert zero schema diff (add `bin/squash-verify.sh` on the first squash).
+4. **Prove equivalence**: build temporary Postgres databases for (a) a fresh `base` install (`base sql/` + all base migrations), (b) a fresh `head` install (`head sql/` + kept head migrations), and (c) an upgrade from an already-migrated `base` snapshot (`head` kept migrations applied via `polarsen db setup`). Dump `general` and `ai` with `padmy dump` and assert zero schema diff across all three (add `bin/squash-verify.sh` on the first squash).
 5. **Re-verify**: run `padmy migrate verify-files`, `padmy migrate verify --schemas general,ai`, and `./bin/tests.sh`.

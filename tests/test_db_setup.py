@@ -7,7 +7,7 @@ from unittest import mock
 import pytest
 from piou import Password
 
-from polarsen.cli.db import _setup_db
+from polarsen.cli.db import _migrate_down, _migrate_up, _setup_db
 
 
 @asynccontextmanager
@@ -62,3 +62,135 @@ def test_padmy_migration_files_are_valid():
     from polarsen.env import MIGRATIONS_DIR
 
     assert verify_migration_files(MIGRATIONS_DIR) == []
+
+
+@pytest.mark.parametrize(
+    "has_migration_table,expect_sql_run",
+    [
+        pytest.param(False, True, id="fresh-or-interrupted-runs-baseline"),
+        pytest.param(True, False, id="migrated-skips-baseline"),
+    ],
+)
+def test_setup_db_runs_baseline_only_before_migration_table(
+    tmp_path: Path, has_migration_table: bool, expect_sql_run: bool
+):
+    """setup re-runs idempotent sql/*.sql until public.migration exists, then skips them."""
+    (tmp_path / "00-db.sql").write_text("SELECT 1;")
+    executed: list[str] = []
+    call_idx = 0
+
+    @asynccontextmanager
+    async def _conn_ctx(*_args, **_kwargs):
+        nonlocal call_idx
+        conn = mock.AsyncMock()
+        # First conn checks pg_database exists (True); second checks public.migration exists.
+        conn.fetchval.return_value = True if call_idx == 0 else has_migration_table
+        call_idx += 1
+        conn.execute.side_effect = lambda sql: executed.append(sql)
+        yield conn
+
+    with (
+        mock.patch("polarsen.cli.db.get_conn", _conn_ctx),
+        mock.patch("polarsen.cli.db.SQL_DIR", tmp_path),
+        mock.patch("polarsen.cli.db.MIGRATIONS_DIR", tmp_path / "migrations"),
+    ):
+        asyncio.run(
+            _setup_db(
+                pg_host="localhost",
+                pg_port=5432,
+                pg_user="postgres",
+                pg_password=Password("password"),
+                pg_database="polarsen_test",
+                no_data=True,
+            )
+        )
+
+    assert bool(executed) is expect_sql_run
+
+
+@pytest.mark.parametrize(
+    "nb_rollbacks,migration_id,all_migrations,expected_exc,expected_call",
+    [
+        pytest.param(None, None, False, pytest.raises(ValueError), None, id="missing-target"),
+        pytest.param(0, None, False, pytest.raises(ValueError), None, id="zero-rollbacks"),
+        pytest.param(-1, None, False, pytest.raises(ValueError), None, id="negative-rollbacks"),
+        pytest.param(None, "   ", False, pytest.raises(ValueError), None, id="blank-migration-id"),
+        pytest.param(1, "13a96ea6", False, pytest.raises(ValueError), None, id="conflicting-n-and-id"),
+        pytest.param(1, None, True, pytest.raises(ValueError), None, id="conflicting-n-and-all"),
+        pytest.param(1, None, False, nullcontext(), (1, None), id="positive-count"),
+        pytest.param(None, "13a96ea6", False, nullcontext(), (None, "13a96ea6"), id="target-hash-id"),
+        pytest.param(None, None, True, nullcontext(), (None, None), id="explicit-all"),
+    ],
+)
+def test_migrate_down_requires_explicit_target(
+    nb_rollbacks: int | None,
+    migration_id: str | None,
+    all_migrations: bool,
+    expected_exc,
+    expected_call: tuple[int | None, str | None] | None,
+):
+    """migrate-down must reject implicit/zero rollbacks so padmy never drops all tables by accident."""
+    migrate_down_mock = mock.AsyncMock()
+    with (
+        mock.patch("polarsen.cli.db.get_conn", _fake_get_conn),
+        mock.patch("polarsen.cli.db.migrate_down", migrate_down_mock),
+        expected_exc,
+    ):
+        asyncio.run(
+            _migrate_down(
+                pg_url="postgresql://postgres:password@localhost:5432/polarsen_test",
+                nb_rollbacks=nb_rollbacks,
+                migration_id=migration_id,
+                all_migrations=all_migrations,
+                lock_timeout=None,
+                statement_timeout=None,
+            )
+        )
+
+    if expected_call is None:
+        migrate_down_mock.assert_not_called()
+    else:
+        migrate_down_mock.assert_awaited_once()
+        kwargs = migrate_down_mock.call_args.kwargs
+        assert (kwargs["nb_migrations"], kwargs["migration_id"]) == expected_call
+
+
+@pytest.mark.parametrize(
+    "nb_migrations,fetchvals,expected_exc",
+    [
+        pytest.param(0, [True], pytest.raises(ValueError), id="zero"),
+        pytest.param(-2, [True], pytest.raises(ValueError), id="below-minus-one"),
+        pytest.param(-1, [False, False], pytest.raises(RuntimeError), id="incomplete-baseline-blocked"),
+        pytest.param(-1, [False, True], nullcontext(), id="complete-baseline-no-ledger"),
+        pytest.param(2, [True], nullcontext(), id="positive-count-with-ledger"),
+    ],
+)
+def test_migrate_up_validates_count_and_baseline(nb_migrations: int, fetchvals: list[bool], expected_exc):
+    """migrate-up validates count and refuses to create public.migration before baseline completes."""
+    migrate_setup_mock = mock.AsyncMock()
+
+    @asynccontextmanager
+    async def _conn_ctx(*_args, **_kwargs):
+        conn = mock.AsyncMock()
+        conn.fetchval.side_effect = list(fetchvals)
+        yield conn
+
+    with (
+        mock.patch("polarsen.cli.db.get_conn", _conn_ctx),
+        mock.patch("polarsen.cli.db.migrate_setup", migrate_setup_mock),
+        mock.patch("polarsen.cli.db.migrate_up", mock.AsyncMock()),
+        expected_exc,
+    ):
+        asyncio.run(
+            _migrate_up(
+                pg_url="postgresql://postgres:password@localhost:5432/polarsen_test",
+                nb_migrations=nb_migrations,
+                lock_timeout=None,
+                statement_timeout=None,
+            )
+        )
+
+    if isinstance(expected_exc, nullcontext):
+        migrate_setup_mock.assert_awaited_once()
+    else:
+        migrate_setup_mock.assert_not_called()
