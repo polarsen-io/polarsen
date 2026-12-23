@@ -45,6 +45,54 @@ To start the services, simply run the following command:
 This will start the API, the Telegram bot, the PostgresSQL database, and the S3 (minio) service.
 
 
+### Connect an AI client (MCP)
+
+The API serves a [Model Context Protocol](https://modelcontextprotocol.io) endpoint at `http://localhost:5050/mcp`. Claude Code, Codex and other MCP clients use it to read, search and question your chats.
+
+You need the services running and a user account, which is created when you send `/start` to the Telegram bot.
+
+1. Find your user ID:
+
+   ```bash
+   docker compose -f infra/compose.yml exec db psql -U postgres polarsen \
+     -c "SELECT id, first_name, last_name FROM general.users"
+   ```
+
+2. Create a personal API token. It is printed once, on the last line:
+
+   ```bash
+   ./bin/start.sh run --rm cli token create --user-id <USER_ID> --name my-laptop --scopes read,ask
+   ```
+
+   Add `--chat-ids 1,2` to limit the token to some chats, or `--expires-days 30` to make it expire.
+
+3. Add the endpoint to your client:
+
+   ```bash
+   export POLARSEN_TOKEN=<YOUR_TOKEN>
+
+   # Claude Code
+   claude mcp add --transport http polarsen http://localhost:5050/mcp --header "Authorization: Bearer $POLARSEN_TOKEN"
+
+   # Codex (reads POLARSEN_TOKEN each time it starts)
+   codex mcp add polarsen --url http://localhost:5050/mcp --bearer-token-env-var POLARSEN_TOKEN
+   ```
+
+`claude mcp list` now shows `polarsen` as connected. For clients that only support stdio servers, use the [`polarsen mcp` bridge](packages/polarsen-cli/README.md#mcp-stdio-bridge).
+
+| Tool | Token scope | What it does | AI key needed |
+|---|---|---|---|
+| `list_chats` | `read` | Lists your chats, with message counts and indexing progress | None |
+| `get_messages` | `read` | Reads one chat page by page, around a message, or filtered by date, sender or text | None |
+| `search_messages` | `read` | Finds conversations by meaning, in one chat or all of them | Mistral |
+| `ask_chat` | `ask` | Answers a question about one chat | Mistral, and the provider of the chosen model |
+
+- **AI keys:** the Mistral key is the server's `MISTRAL_API_KEY` or, if that is unset, your own. The `ask_chat` provider key is always your own, and each question is billed to it. Store your keys with [`polarsen keys set`](packages/polarsen-cli/README.md#quick-start), using a token that has the `keys` scope.
+- **Search results:** each match holds at most 20 messages. When `messages_truncated` is true, clients read on from the last one with `get_messages`.
+- **Rate limits:** each user can run 30 searches and ask 20 questions per minute, shared with the `/v1` API. Change them with `V1_SEARCH_RATE_LIMIT` and `V1_ASK_RATE_LIMIT`.
+- **Browser clients:** requests with an `Origin` header get a `403` unless that origin is listed in `MCP_ALLOWED_ORIGINS` (comma-separated, empty by default).
+
+
 ### Running tests  
 
 You can run the full test suite with:
