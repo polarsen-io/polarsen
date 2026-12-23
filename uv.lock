@@ -152,16 +152,16 @@ wheels = [
 
 [[package]]
 name = "botocore"
-version = "1.45.3"
+version = "1.45.5"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "jmespath" },
     { name = "python-dateutil" },
     { name = "urllib3" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/4c/41/c01feb7c777af8a49f7ac7ec9b85a9c8177122b054079cf2030578f80f46/botocore-1.45.3.tar.gz", hash = "sha256:c3f8104ab99e0037c8eccd74292c9c1f98ebb466e0f7614055a0bfbcbfcd6dab", size = 18009136, upload-time = "2026-12-17T20:29:19.132Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/e9/a6/de068054acb85dde1cdc80ca92925be9d94ebcb73bb3f70059e63885f8b0/botocore-1.45.5.tar.gz", hash = "sha256:7f9ce313e76d13cd78b6f32ad4de12e8e4e9d025f31c29df97dfd12ee688bda9", size = 18009936, upload-time = "2026-12-18T23:23:42.186Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/ff/02/bed074e76f64497ddc3f83399b40fd765e154b9c66610981b1083d341760/botocore-1.45.3-py3-none-any.whl", hash = "sha256:b79df35b609a8452267bacc640665f7a6cfe70a40676320cdbad727ec8a0efda", size = 17702032, upload-time = "2026-12-17T20:29:16.26Z" },
+    { url = "https://files.pythonhosted.org/packages/0b/39/c2b410dfe5b0dec393efd422091fa9c92000ac1b75a4e9489c44e1e8c011/botocore-1.45.5-py3-none-any.whl", hash = "sha256:61c8dfd2c779b772305c3abb41f070424215eec602fb6ef2449ae5843982c3e4", size = 17703171, upload-time = "2026-12-18T23:23:38.676Z" },
 ]
 
 [[package]]
@@ -249,7 +249,7 @@ wheels = [
 
 [[package]]
 name = "commitizen"
-version = "4.20.1"
+version = "4.20.5"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "argcomplete" },
@@ -265,9 +265,9 @@ dependencies = [
     { name = "termcolor" },
     { name = "tomlkit" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/66/fa/17c417067f178119ebf6325155a0f3ff65e67407e32b375ea08cfa8ca22c/commitizen-4.20.1.tar.gz", hash = "sha256:352833227ae3a34e5f892e94cc9499737b3d0f1ca985353340946fb470ced7bd", size = 74248, upload-time = "2026-11-24T08:11:37.792Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/91/dc/c2854b1e0fd62cae14f79ab478e8f212308508347807a9953c7f9bb56ad5/commitizen-4.20.5.tar.gz", hash = "sha256:18231276395f24feb40c76d438493cbf8e33d1dfcf2f182af5b09eb705e1fc94", size = 74604, upload-time = "2026-12-20T08:54:01.222Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/a3/b1/dfceab56ee49447280770be58f427de659432dd12ebd143649ba8aaf5a98/commitizen-4.20.1-py3-none-any.whl", hash = "sha256:47412baf5614445e733a1339573977e057c94327a735dd9bb7b1046937ae0ca9", size = 92498, upload-time = "2026-11-24T08:11:36.485Z" },
+    { url = "https://files.pythonhosted.org/packages/46/b9/313a69d6ec63fa6941df01213345f85ff1ea06f47dbb4c1735de8046ad14/commitizen-4.20.5-py3-none-any.whl", hash = "sha256:ee715d1cf689ec4191b8b61ea6ecea4d7eba84b9bf558d05c8d12ba891c5c72c", size = 92825, upload-time = "2026-12-20T08:53:59.555Z" },
 ]
 
 [[package]]
@@ -331,7 +331,7 @@ wheels = [
 
 [[package]]
 name = "datamodel-code-generator"
-version = "0.113.0"
+version = "0.114.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "argcomplete" },
@@ -344,9 +344,9 @@ dependencies = [
     { name = "pyyaml" },
     { name = "typing-extensions" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/9a/af/916a35a233d99061f7c5d828018a8cc82edcc114a3786de94d55da851850/datamodel_code_generator-0.113.0.tar.gz", hash = "sha256:d3845e333e52d0a6eb0531704756f719411b4317c766ea8c03e8d8d028dadfd7", size = 15718786, upload-time = "2026-12-17T02:13:07.591Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/99/39/3c9d66ff472f3ccb53f30886690b4df9cfd3bc170b962db20a3518179982/datamodel_code_generator-0.114.0.tar.gz", hash = "sha256:7bdf28b8b591f93a81277ecf9625e1f199ee8394b2b608001a0f7b8413803800", size = 16110107, upload-time = "2026-12-18T10:50:51.243Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/7b/78/cddf7b5ed6fafd807c708a6a905bfe6cedfd64421bc7abf215fbb0e892f6/datamodel_code_generator-0.113.0-py3-none-any.whl", hash = "sha256:4cadf9494a88308b2ab7c28a38c5a43f4f629a1359a8c1cb627de2728df8c672", size = 2821113, upload-time = "2026-12-17T02:13:05.201Z" },
+    { url = "https://files.pythonhosted.org/packages/0e/b4/acb21937002ce02a38a32af55791c6af98e7a82b07d1e365c0c4312fed14/datamodel_code_generator-0.114.0-py3-none-any.whl", hash = "sha256:3c1d4dd0fa3512a66f80c675986f8f13e12e31893460503b6bcd14d5fa17c2b0", size = 2825231, upload-time = "2026-12-18T10:50:48.202Z" },
 ]
 
 [[package]]
@@ -1242,14 +1242,14 @@ telegram = [
 
 [package.metadata.requires-dev]
 api = [
-    { name = "botocore", specifier = ">=1.44.22" },
+    { name = "botocore", specifier = ">=1.45.5" },
     { name = "fastapi", extras = ["standard"], specifier = ">=0.168.3" },
     { name = "mcp", specifier = ">=2.4.0" },
     { name = "sentry-sdk", specifier = ">=3.1.0" },
 ]
-bump = [{ name = "commitizen", specifier = ">=4.20.1" }]
+bump = [{ name = "commitizen", specifier = ">=4.20.2" }]
 cli = [
-    { name = "botocore", specifier = ">=1.44.22" },
+    { name = "botocore", specifier = ">=1.45.5" },
     { name = "padmy", specifier = ">=0.35.0" },
     { name = "sentry-sdk", specifier = ">=3.1.0" },
 ]
@@ -1257,24 +1257,24 @@ default = [
     { name = "asyncpg", specifier = ">=0.32.0" },
     { name = "cryptography", specifier = ">=50.0.2" },
     { name = "msgspec", specifier = ">=0.23.0" },
-    { name = "niquests", specifier = ">=3.21.3" },
+    { name = "niquests", specifier = ">=3.21.5" },
     { name = "piou", specifier = ">=0.38.4" },
     { name = "tracktolib", specifier = ">=1.4.1" },
-    { name = "urllib3-future", specifier = ">=2.25.909" },
+    { name = "urllib3-future", specifier = ">=2.25.911" },
 ]
 dev = [
     { name = "asyncpg", specifier = ">=0.32.0" },
-    { name = "botocore", specifier = ">=1.44.22" },
-    { name = "commitizen", specifier = ">=4.20.1" },
+    { name = "botocore", specifier = ">=1.45.5" },
+    { name = "commitizen", specifier = ">=4.20.2" },
     { name = "cryptography", specifier = ">=50.0.2" },
-    { name = "datamodel-code-generator", specifier = ">=0.113.0" },
-    { name = "faker", specifier = ">=40.69.0" },
+    { name = "datamodel-code-generator", specifier = ">=0.114.0" },
+    { name = "faker", specifier = ">=40.83.0" },
     { name = "fastapi", extras = ["standard"], specifier = ">=0.168.3" },
     { name = "httpx", specifier = ">=0.29.0" },
     { name = "mcp", specifier = ">=2.4.0" },
     { name = "minio", specifier = ">=7.2.20" },
     { name = "msgspec", specifier = ">=0.23.0" },
-    { name = "niquests", specifier = ">=3.21.3" },
+    { name = "niquests", specifier = ">=3.21.5" },
     { name = "padmy", specifier = ">=0.35.0" },
     { name = "padwan-ai", specifier = ">=0.21.0" },
     { name = "piou", specifier = ">=0.38.4" },
@@ -1282,11 +1282,11 @@ dev = [
     { name = "psycopg", specifier = ">=3.3.10" },
     { name = "pytest", specifier = ">=9.2.0" },
     { name = "pytest-cov", specifier = ">=7.1.0" },
-    { name = "ruff", specifier = ">=0.17.6" },
+    { name = "ruff", specifier = ">=0.17.8" },
     { name = "sentry-sdk", specifier = ">=3.1.0" },
     { name = "tracktolib", specifier = ">=1.4.1" },
-    { name = "ty", specifier = ">=1.3.0" },
-    { name = "urllib3-future", specifier = ">=2.25.909" },
+    { name = "ty", specifier = ">=1.5.0" },
+    { name = "urllib3-future", specifier = ">=2.25.911" },
     { name = "watchfiles", specifier = ">=1.3.0" },
 ]
 llms = [{ name = "padwan-ai", specifier = ">=0.21.0" }]
@@ -1314,16 +1314,16 @@ dev = [
 
 [package.metadata]
 requires-dist = [
-    { name = "msgspec", specifier = ">=0.19.0" },
-    { name = "niquests", specifier = ">=3.13.0" },
-    { name = "piou", specifier = ">=0.34.1" },
+    { name = "msgspec", specifier = ">=0.23.0" },
+    { name = "niquests", specifier = ">=3.21.5" },
+    { name = "piou", specifier = ">=0.38.4" },
 ]
 
 [package.metadata.requires-dev]
 dev = [
-    { name = "pytest", specifier = ">=8.0.0" },
-    { name = "ruff", specifier = ">=0.11.0" },
-    { name = "ty", specifier = ">=0.0.1a20" },
+    { name = "pytest", specifier = ">=9.2.0" },
+    { name = "ruff", specifier = ">=0.17.8" },
+    { name = "ty", specifier = ">=1.5.0" },
 ]
 
 [[package]]

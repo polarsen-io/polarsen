@@ -4,7 +4,7 @@ Standalone CLI and stdio MCP bridge for the Polarsen `/v1` API.
 
 ## Install
 
-Requires Python 3.15 or later and [uv](https://docs.astral.sh/uv/):
+Requires Python 3.15.3 or later and [uv](https://docs.astral.sh/uv/):
 
 ```bash
 uv tool install "polarsen-cli @ git+https://github.com/polarsen-io/polarsen#subdirectory=packages/polarsen-cli"
