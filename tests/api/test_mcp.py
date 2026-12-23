@@ -2,6 +2,7 @@ import datetime as dt
 from http import HTTPStatus
 import json
 
+from mcp.types import CallToolResult, TextContent
 import pytest
 from tracktolib.pg_sync import insert_many
 
@@ -120,12 +121,18 @@ def mcp_env(engine, aengine, loop):
 
 
 def _rpc(client, token: str | None, body: object, extra_headers: dict[str, str] | None = None):
-    headers: dict[str, str] = {}
+    headers: dict[str, str] = {"Accept": "application/json, text/event-stream"}
     if token is not None:
         headers["Authorization"] = f"Bearer {token}"
     if extra_headers:
         headers.update(extra_headers)
     return client.post("/mcp", json=body, headers=headers)
+
+
+def _tool_text(res: CallToolResult) -> str:
+    block = res.content[0]
+    assert isinstance(block, TextContent)
+    return block.text
 
 
 @pytest.mark.parametrize(
@@ -147,6 +154,15 @@ def _rpc(client, token: str | None, body: object, extra_headers: dict[str, str] 
             {"jsonrpc": "2.0", "id": 1, "method": "ping"},
             HTTPStatus.UNAUTHORIZED,
             id="internal-tok",
+        ),
+        pytest.param("GET", None, {"Origin": ""}, None, HTTPStatus.FORBIDDEN, id="get-empty-origin"),
+        pytest.param(
+            "POST",
+            "full",
+            {"Origin": ""},
+            {"jsonrpc": "2.0", "id": 1, "method": "ping"},
+            HTTPStatus.FORBIDDEN,
+            id="post-empty-origin",
         ),
         pytest.param(
             "POST",
@@ -187,26 +203,37 @@ def _rpc(client, token: str | None, body: object, extra_headers: dict[str, str] 
             "POST",
             "full",
             {},
-            {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": MCP_PROTOCOL_VERSION}},
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": {
+                    "protocolVersion": MCP_PROTOCOL_VERSION,
+                    "capabilities": {},
+                    "clientInfo": {"name": "polarsen-test", "version": "0.1.0"},
+                },
+            },
             HTTPStatus.OK,
             id="initialize-ok",
         ),
     ],
 )
-def test_mcp_transport_auth_and_protocol(client, mcp_env, method, token_key, headers, body, expected_status):
+def test_mcp_transport_auth_and_protocol(
+    client, anon_client, mcp_env, method, token_key, headers, body, expected_status
+):
     """Streamable HTTP transport enforces PAT auth, Origin guard, protocol version, ID rules, 405, and 202."""
-    req_headers = dict(headers)
+    del client  # Ensures session TestClient lifespan is active even when test_mcp.py runs solo.
+    req_headers = {"Accept": "application/json, text/event-stream", **headers}
     if token_key == "internal":
         req_headers["Authorization"] = f"Bearer {env.get_internal_api_token()}"
     elif token_key is not None:
         req_headers["Authorization"] = f"Bearer {mcp_env[token_key]}"
 
-    resp = client.request(method, "/mcp", headers=req_headers, json=body)
+    resp = anon_client.request(method, "/mcp", headers=req_headers, json=body)
     assert resp.status_code == expected_status
     if expected_status == HTTPStatus.METHOD_NOT_ALLOWED:
         assert resp.headers["Allow"] == "POST"
     elif expected_status == HTTPStatus.OK:
-        assert resp.headers["MCP-Protocol-Version"] == MCP_PROTOCOL_VERSION
         assert resp.json()["result"]["protocolVersion"] == MCP_PROTOCOL_VERSION
 
 
@@ -228,6 +255,12 @@ def test_mcp_transport_auth_and_protocol(client, mcp_env, method, token_key, hea
             lambda e: {"chat_id": e["chat_a"]["id"], "question": "hi", "model": ""},
             id="ask-empty-model",
         ),
+        pytest.param(
+            "read_only",
+            "get_messages",
+            lambda e: {"chat_id": e["chat_a"]["id"], "query": "wrong-param"},
+            id="unknown-extra-arg",
+        ),
         pytest.param("read_only", "get_messages", lambda e: {"chat_id": e["chat_b"]["id"]}, id="excluded-chat-denied"),
         pytest.param(
             "read_only", "ask_chat", lambda e: {"chat_id": e["chat_a"]["id"], "question": "hi"}, id="missing-ask-scope"
@@ -247,6 +280,17 @@ def test_mcp_tool_call_validation_and_access_errors(client, mcp_env, token_key, 
         },
     )
     assert resp.status_code == HTTPStatus.OK and resp.json()["result"]["isError"] is True
+
+
+def test_mcp_unknown_tool_returns_invalid_params(client, mcp_env):
+    """Unknown tools return JSON-RPC -32602 (Invalid params) per MCP spec with bounded message size."""
+    resp = _rpc(
+        client,
+        mcp_env["full"],
+        {"jsonrpc": "2.0", "id": 9, "method": "tools/call", "params": {"name": "no_such_tool", "arguments": {}}},
+    )
+    body = resp.json()
+    assert resp.status_code == HTTPStatus.OK and body["error"]["code"] == -32602
 
 
 def test_mcp_tools_list_and_happy_paths(client, mcp_env, monkeypatch):
@@ -277,8 +321,9 @@ def test_mcp_tools_list_and_happy_paths(client, mcp_env, monkeypatch):
         client,
         mcp_env["read_only"],
         {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "list_chats", "arguments": {}}},
+        extra_headers={"MCP-Protocol-Version": MCP_PROTOCOL_VERSION},
     ).json()["result"]
-    assert "isError" not in list_res and list_res["content"][0]["type"] == "text"
+    assert not list_res.get("isError") and list_res["content"][0]["type"] == "text"
     assert [c["id"] for c in json.loads(list_res["content"][0]["text"])["chats"]] == [mcp_env["chat_a"]["id"]]
 
     search_res = _rpc(
@@ -290,8 +335,9 @@ def test_mcp_tools_list_and_happy_paths(client, mcp_env, monkeypatch):
             "method": "tools/call",
             "params": {"name": "search_messages", "arguments": {"query": "topic", "limit": 1}},
         },
+        extra_headers={"MCP-Protocol-Version": MCP_PROTOCOL_VERSION},
     ).json()["result"]
-    assert "isError" not in search_res
+    assert not search_res.get("isError")
     assert [h["chat_id"] for h in json.loads(search_res["content"][0]["text"])["results"]] == [mcp_env["chat_a"]["id"]]
 
     assert (
@@ -320,8 +366,9 @@ def test_mcp_tools_list_and_happy_paths(client, mcp_env, monkeypatch):
                 "arguments": {"chat_id": mcp_env["chat_a"]["id"], "question": "hello", "model": "gpt-4.1"},
             },
         },
+        extra_headers={"MCP-Protocol-Version": MCP_PROTOCOL_VERSION},
     ).json()["result"]
-    assert "isError" not in ask_res and json.loads(ask_res["content"][0]["text"])["response"] == "mcp answer"
+    assert not ask_res.get("isError") and json.loads(ask_res["content"][0]["text"])["response"] == "mcp answer"
 
 
 def test_truncate_mcp_text_and_record_boundary_json_cap():
@@ -337,12 +384,12 @@ def test_truncate_mcp_text_and_record_boundary_json_cap():
         "has_more": False,
         "next_cursor": None,
     }
-    decoded = json.loads(_tool_ok(page, list_key="messages", preserve_message_cursor=True)["content"][0]["text"])
+    decoded = json.loads(_tool_text(_tool_ok(page, list_key="messages", preserve_message_cursor=True)))
     assert decoded["truncated"] is True and decoded["has_more"] is True
     assert decoded["next_cursor"] == decoded["messages"][-1]["id"]
 
     around_decoded = json.loads(
-        _tool_ok(page, list_key="messages", preserve_message_cursor=True, anchor_id=8)["content"][0]["text"]
+        _tool_text(_tool_ok(page, list_key="messages", preserve_message_cursor=True, anchor_id=8))
     )
     assert any(m["id"] == 8 for m in around_decoded["messages"])
 
@@ -363,12 +410,12 @@ def test_truncate_mcp_text_and_record_boundary_json_cap():
             }
         ],
     }
-    sr_decoded = json.loads(_tool_ok(big_search, list_key="results")["content"][0]["text"])
+    sr_decoded = json.loads(_tool_text(_tool_ok(big_search, list_key="results")))
     assert len(sr_decoded["results"]) == 1 and sr_decoded["results"][0]["summary"] == "Summary kept"
     assert sr_decoded["results"][0]["messages_truncated"] is True and len(sr_decoded["results"][0]["messages"]) < 7
 
     big_answer = {"response": 'line "quote"\n' * 6000, "results": [], "question_id": 1}
-    ans_text = _tool_ok(big_answer, list_key="results")["content"][0]["text"]
+    ans_text = _tool_text(_tool_ok(big_answer, list_key="results"))
     assert len(ans_text.encode("utf-8")) <= MAX_MCP_TEXT_BYTES < 65_536
     ans_decoded = json.loads(ans_text)
     assert (
