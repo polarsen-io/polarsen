@@ -2,12 +2,11 @@ import datetime as dt
 from http import HTTPStatus
 import json
 
-from mcp.types import CallToolResult, TextContent
 import pytest
 from tracktolib.pg_sync import insert_many
 
 from polarsen import env
-from polarsen.api.mcp import MAX_MCP_TEXT_BYTES, MCP_PROTOCOL_VERSION, _tool_ok, truncate_mcp_text
+from polarsen.api.mcp import MAX_HIT_MESSAGES, MCP_PROTOCOL_VERSION
 from polarsen.api.v1 import ask_rate_limiter, search_rate_limiter
 from polarsen.common import search as search_module
 from polarsen.db.tokens import UserToken
@@ -112,12 +111,26 @@ def mcp_env(engine, aengine, loop):
     read_only_tok, full_tok = loop.run_until_complete(_mint())
     return {
         "chat_a": chat_a,
+        "cu_a": cu_a,
+        "msg_a": msg_a,
+        "group_a": group_a,
         "chat_b": chat_b,
         "quarantined": quarantined,
         "foreign": foreign,
         "read_only": read_only_tok,
         "full": full_tok,
     }
+
+
+@pytest.fixture
+def fake_embed(monkeypatch):
+    """Stub the external Mistral embedding call."""
+
+    async def _fake_embed(_q, **_kwargs):
+        return [_vec(1.0, 0.0)], {"total": 1, "input": 1, "output": 0}
+
+    monkeypatch.setitem(search_module._EMBEDDINGS_FNS, "mistral", _fake_embed)
+    monkeypatch.setattr(env, "MISTRAL_API_KEY", "sk-mistral-server")
 
 
 def _rpc(client, token: str | None, body: object, extra_headers: dict[str, str] | None = None):
@@ -127,12 +140,6 @@ def _rpc(client, token: str | None, body: object, extra_headers: dict[str, str] 
     if extra_headers:
         headers.update(extra_headers)
     return client.post("/mcp", json=body, headers=headers)
-
-
-def _tool_text(res: CallToolResult) -> str:
-    block = res.content[0]
-    assert isinstance(block, TextContent)
-    return block.text
 
 
 @pytest.mark.parametrize(
@@ -294,15 +301,8 @@ def test_mcp_unknown_tool_returns_invalid_params(client, mcp_env):
     assert resp.status_code == HTTPStatus.OK and body["error"]["code"] == -32602
 
 
-def test_mcp_tools_list_and_happy_paths(client, mcp_env, monkeypatch):
+def test_mcp_tools_list_and_happy_paths(client, mcp_env, fake_embed, monkeypatch):
     """tools/list filters by scope and tools/call omits isError on success while honoring allowlists."""
-
-    async def _fake_embed(_q, **_kwargs):
-        return [_vec(1.0, 0.0)], {"total": 1, "input": 1, "output": 0}
-
-    monkeypatch.setitem(search_module._EMBEDDINGS_FNS, "mistral", _fake_embed)
-    monkeypatch.setattr(env, "MISTRAL_API_KEY", "sk-mistral-server")
-
     ro_tools = _rpc(client, mcp_env["read_only"], {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}).json()["result"][
         "tools"
     ]
@@ -372,55 +372,58 @@ def test_mcp_tools_list_and_happy_paths(client, mcp_env, monkeypatch):
     assert not ask_res.get("isError") and json.loads(ask_res["content"][0]["text"])["response"] == "mcp answer"
 
 
-def test_truncate_mcp_text_and_record_boundary_json_cap():
-    """Oversized outputs stay valid UTF-8 and valid JSON below 64 KiB while preserving cursors, anchors, and summaries."""
-    huge = "é" * (MAX_MCP_TEXT_BYTES + 1000)
-    truncated = truncate_mcp_text(huge)
-    assert len(truncated.encode("utf-8")) <= MAX_MCP_TEXT_BYTES < 65_536
-    assert truncated.endswith("...[truncated]")
+@pytest.mark.parametrize(
+    "tool_name,arguments,expected_factory",
+    [
+        pytest.param(
+            "search_messages",
+            {"query": "topic"},
+            lambda ids: {"ids": ids[:MAX_HIT_MESSAGES], "messages_truncated": True},
+            id="search-caps-hit-messages",
+        ),
+        pytest.param(
+            "get_messages",
+            {"limit": MAX_HIT_MESSAGES},
+            lambda ids: {"ids": ids[:0:-1], "has_more": True, "next_cursor": ids[1]},
+            id="page-keeps-escape-heavy-message",
+        ),
+    ],
+)
+def test_mcp_long_conversation_results(client, engine, mcp_env, fake_embed, tool_name, arguments, expected_factory):
+    """Search flags capped hits; message pages never drop a row the cursor moves past."""
+    chat_id = mcp_env["chat_a"]["id"]
+    # The newest message is one JSON escaping inflates sixfold.
+    texts = ["hi"] * (MAX_HIT_MESSAGES - 1) + ["\x01" * 9999]
+    extra = [
+        gen_chat_message(
+            chat_user_id=mcp_env["cu_a"]["id"],
+            chat_id=chat_id,
+            message=text,
+            sent_at=DEFAULT_DATETIME + dt.timedelta(minutes=10 + i),
+        )
+        for i, text in enumerate(texts)
+    ]
+    with engine.cursor() as cur:
+        insert_many(cur, "general.chat_messages", extra)
+        insert_many(
+            cur,
+            "ai.message_group_chats",
+            [gen_message_group_chat(group_id=mcp_env["group_a"]["id"], chat_id=chat_id, msg_id=m["id"]) for m in extra],
+        )
+    engine.commit()
 
-    page = {
-        "chat_id": 1,
-        "messages": [{"id": i, "message": "a" * 9900} for i in range(1, 9)],
-        "has_more": False,
-        "next_cursor": None,
-    }
-    decoded = json.loads(_tool_text(_tool_ok(page, list_key="messages", preserve_message_cursor=True)))
-    assert decoded["truncated"] is True and decoded["has_more"] is True
-    assert decoded["next_cursor"] == decoded["messages"][-1]["id"]
+    result = _rpc(
+        client,
+        mcp_env["read_only"],
+        {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {"name": tool_name, "arguments": {"chat_id": chat_id, **arguments}},
+        },
+    ).json()["result"]
+    payload = json.loads(result["content"][0]["text"])
+    page = payload["results"][0] if tool_name == "search_messages" else payload
 
-    around_decoded = json.loads(
-        _tool_text(_tool_ok(page, list_key="messages", preserve_message_cursor=True, anchor_id=8))
-    )
-    assert any(m["id"] == 8 for m in around_decoded["messages"])
-
-    big_search = {
-        "query": "hello",
-        "results": [
-            {
-                "chat_id": 1,
-                "chat_name": "Alpha",
-                "group_id": 10,
-                "title": "Topic",
-                "summary": "Summary kept",
-                "day": "2026-12-22",
-                "distance": 0.1,
-                "messages": [
-                    {"id": i, "user": "a", "message": "x" * 9200, "sent_at": "2026-12-22T00:00:00Z"} for i in range(7)
-                ],
-            }
-        ],
-    }
-    sr_decoded = json.loads(_tool_text(_tool_ok(big_search, list_key="results")))
-    assert len(sr_decoded["results"]) == 1 and sr_decoded["results"][0]["summary"] == "Summary kept"
-    assert sr_decoded["results"][0]["messages_truncated"] is True and len(sr_decoded["results"][0]["messages"]) < 7
-
-    big_answer = {"response": 'line "quote"\n' * 6000, "results": [], "question_id": 1}
-    ans_text = _tool_text(_tool_ok(big_answer, list_key="results"))
-    assert len(ans_text.encode("utf-8")) <= MAX_MCP_TEXT_BYTES < 65_536
-    ans_decoded = json.loads(ans_text)
-    assert (
-        ans_decoded["truncated"] is True
-        and ans_decoded["response"].endswith("...[truncated]")
-        and len(ans_decoded["response"]) > 1000
-    )
+    expected = expected_factory([mcp_env["msg_a"]["id"], *(m["id"] for m in extra)])
+    assert {"ids": [m["id"] for m in page["messages"]], **{k: page[k] for k in expected if k != "ids"}} == expected

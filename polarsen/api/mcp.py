@@ -33,19 +33,17 @@ from .v1 import ask_user_chat, get_user_chat_messages, list_user_chats, search_u
 from .v1_models import V1AskRequest, V1SearchRequest
 
 __all__ = (
-    "MAX_MCP_TEXT_BYTES",
+    "MAX_HIT_MESSAGES",
     "MCP_PROTOCOL_VERSION",
     "lifespan_mcp",
     "mcp_router",
     "mcp_server",
-    "truncate_mcp_text",
 )
 
 MCP_PROTOCOL_VERSION = "2025-11-25"
 _SERVER_VERSION = "0.1.0"
-# Keep every MCP text content block strictly below 64 KiB for Claude/Codex client compatibility.
-MAX_MCP_TEXT_BYTES = 60_000
-_TRUNCATED_SUFFIX = "\n...[truncated]"
+# Conversation groups are unbounded; callers read past this with get_messages.
+MAX_HIT_MESSAGES = 20
 
 _TOOL_SCOPES: dict[str, TokenScope] = {
     "list_chats": "read",
@@ -76,138 +74,14 @@ def _require_current_auth() -> AuthenticatedToken:
     return auth
 
 
-def truncate_mcp_text(text: str, max_bytes: int = MAX_MCP_TEXT_BYTES) -> str:
-    """Truncate plain text on a valid UTF-8 boundary so it stays strictly below max_bytes."""
-    encoded = text.encode("utf-8")
-    if len(encoded) <= max_bytes:
-        return text
-    suffix_bytes = _TRUNCATED_SUFFIX.encode("utf-8")
-    budget = max(0, max_bytes - len(suffix_bytes))
-    clipped = encoded[:budget].decode("utf-8", errors="ignore")
-    return f"{clipped}{_TRUNCATED_SUFFIX}"
-
-
-def _encode_compact(payload: object) -> str:
-    return json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
-
-
-def _fit_json_payload(
-    payload: Mapping[str, object],
-    *,
-    list_key: str | None = None,
-    preserve_message_cursor: bool = False,
-    anchor_id: int | None = None,
-    offset_base: int | None = None,
-    max_bytes: int = MAX_MCP_TEXT_BYTES,
-) -> str:
-    """Serialize payload as valid JSON strictly <= max_bytes, trimming nested/trailing records before strings."""
-    text = _encode_compact(payload)
-    if len(text.encode("utf-8")) <= max_bytes:
-        return text
-
-    trimmed = dict(payload)
-    raw_items = trimmed.get(list_key) if list_key is not None else None
-    if list_key is not None and isinstance(raw_items, list):
-        items = list(raw_items)
-        trimmed["truncated"] = True
-        while items:
-            # For search results with a single oversized hit, trim nested messages first to keep hit metadata/summary.
-            if (
-                list_key == "results"
-                and len(items) == 1
-                and isinstance(items[0], dict)
-                and isinstance(items[0].get("messages"), list)
-                and items[0]["messages"]
-            ):
-                top = dict(items[0])
-                nested = list(top["messages"])
-                nested.pop()
-                top["messages"] = nested
-                top["messages_truncated"] = True
-                items[0] = top
-            elif anchor_id is not None:
-                anchor_idx = next(
-                    (i for i, item in enumerate(items) if isinstance(item, dict) and item.get("id") == anchor_id),
-                    None,
-                )
-                if anchor_idx is not None and len(items) > 1:
-                    # Drop whichever end is farther from anchor_id so the requested message stays in context.
-                    if anchor_idx >= (len(items) - 1 - anchor_idx):
-                        items.pop(0)
-                    else:
-                        items.pop()
-                elif anchor_idx is not None and len(items) == 1:
-                    break
-                else:
-                    items.pop()
-            else:
-                items.pop()
-            trimmed[list_key] = items
-            if preserve_message_cursor and anchor_id is None:
-                trimmed["has_more"] = True
-                if items and isinstance(items[-1], dict) and isinstance(items[-1].get("id"), int):
-                    trimmed["next_cursor"] = items[-1]["id"]
-            if offset_base is not None:
-                trimmed["has_more"] = True
-                trimmed["next_offset"] = offset_base + len(items)
-            candidate = _encode_compact(trimmed)
-            if len(candidate.encode("utf-8")) <= max_bytes:
-                return candidate
-        if anchor_id is None:
-            trimmed[list_key] = []
-            if preserve_message_cursor:
-                trimmed["has_more"] = True
-            if offset_base is not None:
-                trimmed["has_more"] = True
-                trimmed["next_offset"] = offset_base
-            candidate = _encode_compact(trimmed)
-            if len(candidate.encode("utf-8")) <= max_bytes:
-                return candidate
-
-    if isinstance(trimmed.get("response"), str):
-        trimmed["truncated"] = True
-        if isinstance(trimmed.get("results"), list):
-            trimmed["results"] = []
-        raw_resp = str(trimmed["response"])
-        # Binary-search character length so JSON escaping (\n, \", \uXXXX) never pushes output over max_bytes.
-        lo, hi = 0, len(raw_resp)
-        best = ""
-        while lo <= hi:
-            mid = (lo + hi) // 2
-            trimmed["response"] = f"{raw_resp[:mid]}{_TRUNCATED_SUFFIX}"
-            candidate = _encode_compact(trimmed)
-            if len(candidate.encode("utf-8")) <= max_bytes:
-                best = candidate
-                lo = mid + 1
-            else:
-                hi = mid - 1
-        if best:
-            return best
-
-    return _encode_compact({"truncated": True})
-
-
-def _tool_ok(
-    payload: Mapping[str, object],
-    *,
-    list_key: str | None = None,
-    preserve_message_cursor: bool = False,
-    anchor_id: int | None = None,
-    offset_base: int | None = None,
-) -> CallToolResult:
-    """Build a valid-JSON text-only MCP tool result."""
-    text = _fit_json_payload(
-        payload,
-        list_key=list_key,
-        preserve_message_cursor=preserve_message_cursor,
-        anchor_id=anchor_id,
-        offset_base=offset_base,
-    )
+def _tool_ok(payload: Mapping[str, object]) -> CallToolResult:
+    """Build a compact JSON text-only MCP tool result."""
+    text = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
     return CallToolResult(content=[TextContent(type="text", text=text)])
 
 
 def _tool_error(message: str) -> CallToolResult:
-    return CallToolResult(content=[TextContent(type="text", text=truncate_mcp_text(message))], is_error=True)
+    return CallToolResult(content=[TextContent(type="text", text=message)], is_error=True)
 
 
 def _api_exception_to_tool_error(exc: APIException) -> CallToolResult:
@@ -243,7 +117,7 @@ class _ScopeFilterMiddleware(MethodMiddleware):
         auth = _require_current_auth()
         scope = _TOOL_SCOPES.get(params.name)
         if scope is None:
-            raise MCPError(INVALID_PARAMS, f"Unknown tool {truncate_mcp_text(params.name, 200)!r}")
+            raise MCPError(INVALID_PARAMS, f"Unknown tool {params.name[:200]!r}")
         if not auth.has_scope(scope):
             return _tool_error(f"Forbidden: token missing required scope {scope!r}")
         if params.arguments:
@@ -288,9 +162,7 @@ async def _list_chats(
             "chats": [c.model_dump(mode="json") for c in sliced],
             "has_more": has_more,
             "next_offset": offset + len(sliced) if has_more else None,
-        },
-        list_key="chats",
-        offset_base=offset,
+        }
     )
 
 
@@ -340,17 +212,16 @@ async def _get_messages(
             )
     except APIException as exc:
         return _api_exception_to_tool_error(exc)
-    return _tool_ok(
-        page.model_dump(mode="json"),
-        list_key="messages",
-        preserve_message_cursor=True,
-        anchor_id=around_id,
-    )
+    return _tool_ok(page.model_dump(mode="json"))
 
 
 @mcp_server.tool(
     name="search_messages",
-    description="Run semantic search across one or all accessible chat archives.",
+    description=(
+        "Run semantic search across one or all accessible chat archives. "
+        f"Each hit holds at most {MAX_HIT_MESSAGES} messages; when messages_truncated is true, "
+        "read on with get_messages and after_id set to the hit's last message ID."
+    ),
     annotations=ToolAnnotations(
         read_only_hint=True,
         destructive_hint=False,
@@ -374,7 +245,19 @@ async def _search_messages(
             )
     except APIException as exc:
         return _api_exception_to_tool_error(exc)
-    return _tool_ok(resp.model_dump(mode="json"), list_key="results")
+    return _tool_ok(
+        {
+            "query": resp.query,
+            "results": [
+                {
+                    **hit.model_dump(mode="json", exclude={"messages"}),
+                    "messages": [m.model_dump(mode="json") for m in hit.messages[:MAX_HIT_MESSAGES]],
+                    "messages_truncated": len(hit.messages) > MAX_HIT_MESSAGES,
+                }
+                for hit in resp.results
+            ],
+        }
+    )
 
 
 @mcp_server.tool(
@@ -410,7 +293,7 @@ async def _ask_chat(
             )
     except APIException as exc:
         return _api_exception_to_tool_error(exc)
-    return _tool_ok(jsonable_encoder(answer), list_key="results")
+    return _tool_ok(jsonable_encoder(answer))
 
 
 _TOOL_ARG_KEYS.update(
