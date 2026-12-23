@@ -222,14 +222,15 @@ def test_mcp_transport_auth_and_protocol(
     client, anon_client, mcp_env, method, token_key, headers, body, expected_status
 ):
     """Streamable HTTP transport enforces PAT auth, Origin guard, protocol version, ID rules, 405, and 202."""
-    del client  # Ensures session TestClient lifespan is active even when test_mcp.py runs solo.
     req_headers = {"Accept": "application/json, text/event-stream", **headers}
     if token_key == "internal":
         req_headers["Authorization"] = f"Bearer {env.get_internal_api_token()}"
     elif token_key is not None:
         req_headers["Authorization"] = f"Bearer {mcp_env[token_key]}"
 
-    resp = anon_client.request(method, "/mcp", headers=req_headers, json=body)
+    # Use anon_client only for unauthenticated requests (no default Bearer); authenticated ones share client's loop.
+    target_client = anon_client if token_key is None else client
+    resp = target_client.request(method, "/mcp", headers=req_headers, json=body)
     assert resp.status_code == expected_status
     if expected_status == HTTPStatus.METHOD_NOT_ALLOWED:
         assert resp.headers["Allow"] == "POST"
