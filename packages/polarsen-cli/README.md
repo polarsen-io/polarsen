@@ -2,6 +2,16 @@
 
 Standalone CLI and stdio MCP bridge for the Polarsen `/v1` API.
 
+## Install
+
+Requires Python 3.15 or later and [uv](https://docs.astral.sh/uv/):
+
+```bash
+uv tool install "polarsen-cli @ git+https://github.com/polarsen-io/polarsen#subdirectory=packages/polarsen-cli"
+```
+
+This installs the same command under two names, `polarsen` and `polarsen-cli`.
+
 ## Quick start
 
 ```bash
@@ -24,7 +34,9 @@ polarsen tokens create "claude-read-only" --scopes read --chat-ids 42 --expires-
 
 ## MCP stdio bridge
 
-Point any stdio MCP client (Claude Desktop, Claude Code, Codex) at `polarsen mcp` (forwards newline-delimited JSON-RPC over stdio to `POST /mcp` using your stored token or `POLARSEN_TOKEN`):
+`polarsen mcp` connects MCP clients that only support stdio servers, such as Claude Desktop, to the API's `/mcp` endpoint. Clients that support HTTP servers, such as Claude Code and Codex, can [connect directly](../../README.md#connect-an-ai-client-mcp); that section also lists the tools and their limits.
+
+Run `polarsen login` first, or set `POLARSEN_TOKEN` and `POLARSEN_BASE_URL` in the client's `env`. Then add the server to the client's configuration:
 
 ```json
 {
