@@ -1,8 +1,9 @@
+from collections.abc import Mapping
 from dataclasses import dataclass
 import datetime as dt
 import json
 import os
-from typing import Literal
+from typing import Literal, NotRequired, TypedDict
 
 from fastapi import APIRouter, Depends, Request, Response
 from fastapi.encoders import jsonable_encoder
@@ -172,8 +173,18 @@ def _encode_compact(payload: object) -> str:
     return json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
 
 
+class _ToolTextContent(TypedDict):
+    type: Literal["text"]
+    text: str
+
+
+class _ToolResult(TypedDict):
+    content: list[_ToolTextContent]
+    isError: NotRequired[bool]
+
+
 def _fit_json_payload(
-    payload: dict[str, object],
+    payload: Mapping[str, object],
     *,
     list_key: str | None = None,
     preserve_message_cursor: bool = False,
@@ -274,7 +285,7 @@ def _jsonrpc_headers(protocol_version: str = MCP_PROTOCOL_VERSION) -> dict[str, 
 
 def _jsonrpc_result(
     req_id: str | int,
-    result: dict[str, object],
+    result: Mapping[str, object],
     *,
     protocol_version: str = MCP_PROTOCOL_VERSION,
 ) -> JSONResponse:
@@ -299,13 +310,13 @@ def _jsonrpc_error(
 
 
 def _tool_ok(
-    payload: dict[str, object],
+    payload: Mapping[str, object],
     *,
     list_key: str | None = None,
     preserve_message_cursor: bool = False,
     anchor_id: int | None = None,
     offset_base: int | None = None,
-) -> dict[str, object]:
+) -> _ToolResult:
     """Build a valid-JSON text-only MCP tool result, omitting isError on success."""
     text = _fit_json_payload(
         payload,
@@ -317,7 +328,7 @@ def _tool_ok(
     return {"content": [{"type": "text", "text": text}]}
 
 
-def _tool_error(message: str) -> dict[str, object]:
+def _tool_error(message: str) -> _ToolResult:
     return {"content": [{"type": "text", "text": truncate_mcp_text(message)}], "isError": True}
 
 
@@ -326,7 +337,7 @@ def _format_validation_error(exc: ValidationError) -> str:
     return "Invalid tool arguments: " + "; ".join(parts)
 
 
-async def _dispatch_tool(spec: _ToolSpec, arguments: dict[str, object], auth: AuthenticatedToken) -> dict[str, object]:
+async def _dispatch_tool(spec: _ToolSpec, arguments: dict[str, object], auth: AuthenticatedToken) -> _ToolResult:
     if not auth.has_scope(spec.scope):
         return _tool_error(f"Forbidden: token missing required scope {spec.scope!r}")
 
