@@ -405,7 +405,7 @@ async def _dispatch_tool(spec: _ToolSpec, arguments: dict[str, object], auth: Au
     return _tool_error(f"Unsupported tool {spec.name!r}")
 
 
-@mcp_router.api_route("/mcp", methods=["GET", "DELETE"])
+@mcp_router.api_route("/mcp", methods=["GET", "DELETE"], include_in_schema=False)
 async def _mcp_method_not_allowed(request: Request) -> Response:
     """Stateless Streamable HTTP endpoint enforces Origin guard and rejects SSE GET and session DELETE."""
     origin_err = _check_origin(request)
