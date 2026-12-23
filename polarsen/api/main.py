@@ -33,6 +33,7 @@ from .models import (
     Status,
     User,
 )
+from .mcp import lifespan_mcp, mcp_router
 from .utils import APIException, ErrorCode, get_user
 from .v1 import v1 as v1_router
 
@@ -45,7 +46,7 @@ async def lifespan(_: FastAPI):
     # Fail at API startup rather than at import, so CLI and DB tooling can import polarsen.env.
     env.get_internal_api_token()
     get_fernet()
-    async with connect_pg(os.environ["_PG_URL"]):
+    async with connect_pg(os.environ["_PG_URL"]), lifespan_mcp():
         yield
 
 
@@ -339,6 +340,7 @@ async def _get_models() -> list[AIModel]:
 
 app.include_router(internal)
 app.include_router(v1_router)
+app.include_router(mcp_router)
 
 
 @app.exception_handler(RequestValidationError)
