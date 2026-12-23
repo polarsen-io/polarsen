@@ -34,6 +34,7 @@ from .models import (
     User,
 )
 from .utils import APIException, ErrorCode, get_user
+from .v1 import v1 as v1_router
 
 
 VERSION = "0.1.0"
@@ -337,6 +338,7 @@ async def _get_models() -> list[AIModel]:
 
 
 app.include_router(internal)
+app.include_router(v1_router)
 
 
 @app.exception_handler(RequestValidationError)

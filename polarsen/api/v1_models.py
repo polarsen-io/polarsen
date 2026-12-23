@@ -1,0 +1,167 @@
+import datetime as dt
+from typing import Annotated, Literal
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from polarsen.common.utils import AISource
+from polarsen.db.tokens import TokenScope
+
+__all__ = (
+    "V1AskRequest",
+    "V1ChatDetail",
+    "V1ChatSummary",
+    "V1CreateTokenRequest",
+    "V1CreatedToken",
+    "V1KeysStatus",
+    "V1Message",
+    "V1MessagesPage",
+    "V1SearchHit",
+    "V1SearchHitMessage",
+    "V1SearchRequest",
+    "V1SearchResponse",
+    "V1TokenInfo",
+    "V1UploadStatus",
+    "V1UserInfo",
+)
+
+PositiveId = Annotated[int, Field(gt=0)]
+
+
+class V1UserInfo(BaseModel):
+    user_id: int = Field(gt=0, description="Unique identifier of the authenticated user")
+    first_name: str | None = Field(description="User first name")
+    last_name: str | None = Field(description="User last name")
+    token_id: int = Field(gt=0, description="Identifier of the personal API token used for this request")
+    scopes: list[TokenScope] = Field(description="Permission scopes granted to the calling token")
+    allowed_chat_ids: list[PositiveId] | None = Field(
+        description="Optional allowlist of chat IDs accessible to this token; null means all owned chats"
+    )
+
+
+class V1TokenInfo(BaseModel):
+    id: int = Field(gt=0, description="Unique personal API token identifier")
+    name: str = Field(min_length=1, max_length=199, description="Human-readable label for the token")
+    token_prefix: str = Field(min_length=1, description="Non-secret token prefix for identification")
+    scopes: list[TokenScope] = Field(min_length=1, description="Permission scopes granted to this token")
+    allowed_chat_ids: list[PositiveId] | None = Field(
+        description="Optional chat ID allowlist; null grants access to all owned chats"
+    )
+    expires_at: dt.datetime | None = Field(description="UTC expiration timestamp, or null if non-expiring")
+    revoked_at: dt.datetime | None = Field(description="UTC revocation timestamp, or null if not revoked")
+    last_used_at: dt.datetime | None = Field(description="UTC timestamp of the token's last authenticated request")
+    created_at: dt.datetime = Field(description="UTC timestamp when the token was created")
+
+
+class V1CreatedToken(V1TokenInfo):
+    token: str = Field(min_length=1, description="Plaintext personal API token secret returned only once at creation")
+
+
+def _default_scopes() -> list[TokenScope]:
+    return ["read"]
+
+
+class V1CreateTokenRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(min_length=1, max_length=199, description="Human-readable label for the new token")
+    scopes: list[TokenScope] = Field(
+        default_factory=_default_scopes,
+        min_length=1,
+        description="Subset of the calling token's scopes to grant",
+    )
+    allowed_chat_ids: list[PositiveId] | None = Field(
+        default=None,
+        min_length=1,
+        description="Optional non-empty chat ID allowlist; must stay within the calling token's allowlist",
+    )
+    expires_in_days: int | None = Field(
+        default=None,
+        ge=1,
+        le=3650,
+        description="Optional lifetime in days (1 to 3650); inherits caller expiration when omitted and returns 403 if longer",
+    )
+
+
+class V1ChatSummary(BaseModel):
+    id: int = Field(gt=0, description="Unique chat archive identifier")
+    name: str = Field(max_length=999, description="Display name of the chat archive (may be empty)")
+    cutoff_date: dt.date | None = Field(description="Date of the most recent message in this archive")
+    message_count: int = Field(ge=0, description="Total number of stored messages in this archive")
+    group_count: int = Field(ge=0, description="Number of AI conversation groups generated for this archive")
+    embedded_group_count: int = Field(ge=0, description="Number of conversation groups indexed with vector embeddings")
+    status: str | None = Field(description="Optional ingestion or processing status stored in chat metadata")
+
+
+class V1ChatDetail(V1ChatSummary):
+    created_at: dt.datetime = Field(description="UTC timestamp when the chat archive record was created")
+
+
+class V1Message(BaseModel):
+    id: int = Field(gt=0, description="Unique message identifier")
+    internal_code: str = Field(min_length=1, description="Source platform message identifier")
+    user: str = Field(description="Sender username or display name")
+    message: str = Field(description="Plaintext message content")
+    sent_at: dt.datetime = Field(description="UTC timestamp when the message was sent")
+    reply_to_id: int | None = Field(default=None, gt=0, description="Identifier of the replied-to message, if any")
+
+
+class V1MessagesPage(BaseModel):
+    chat_id: int = Field(gt=0, description="Chat archive identifier for this page of messages")
+    messages: list[V1Message] = Field(description="Messages returned in this page")
+    has_more: bool = Field(description="Whether additional messages exist beyond this page")
+    next_cursor: int | None = Field(
+        default=None,
+        gt=0,
+        description="Message ID cursor to pass as before_id or after_id for the next page",
+    )
+
+
+class V1SearchRequest(BaseModel):
+    query: str = Field(min_length=1, max_length=1000, description="Natural-language semantic search query")
+    chat_id: int | None = Field(default=None, gt=0, description="Optional chat ID to restrict search to one archive")
+    limit: int = Field(default=5, ge=1, le=20, description="Maximum number of conversation groups to return (1 to 20)")
+
+
+class V1SearchHitMessage(BaseModel):
+    id: int = Field(gt=0, description="Unique message identifier")
+    user: str = Field(description="Sender username or display name")
+    message: str = Field(description="Plaintext message content")
+    sent_at: str = Field(description="ISO-8601 UTC timestamp when the message was sent")
+    reply_to_id: int | None = Field(default=None, gt=0, description="Identifier of the replied-to message, if any")
+
+
+class V1SearchHit(BaseModel):
+    chat_id: int = Field(gt=0, description="Chat archive identifier containing this match")
+    chat_name: str = Field(description="Display name of the matched chat archive")
+    group_id: int = Field(gt=0, description="Identifier of the matched conversation group")
+    title: str = Field(description="Short title of the matched conversation group")
+    summary: str = Field(description="Summary of the matched conversation group")
+    day: dt.date = Field(description="Calendar date of the matched conversation group")
+    distance: float = Field(ge=0.0, description="Vector distance to the query embedding (lower is closer)")
+    messages: list[V1SearchHitMessage] = Field(description="Messages belonging to the matched conversation group")
+
+
+class V1SearchResponse(BaseModel):
+    query: str = Field(min_length=1, description="Original search query")
+    results: list[V1SearchHit] = Field(description="Matched conversation groups ordered by vector distance")
+
+
+class V1AskRequest(BaseModel):
+    question: str = Field(min_length=1, max_length=4000, description="Question to answer using RAG over the chat")
+    model: str = Field(min_length=1, max_length=128, description="Supported AI model identifier from /v1/models")
+    limit: int = Field(default=5, ge=1, le=10, description="Number of conversation groups to retrieve as RAG context")
+
+
+class V1UploadStatus(BaseModel):
+    file_id: int = Field(gt=0, description="Unique upload record identifier")
+    filename: str = Field(min_length=1, description="Sanitized filename of the uploaded export")
+    chat_id: int | None = Field(default=None, gt=0, description="Linked chat ID once ingestion creates/updates a chat")
+    chat_type: str = Field(min_length=1, description="Source platform name for the uploaded export")
+    status: Literal["pending", "processed", "failed"] = Field(description="Current background ingestion status")
+    error_count: int = Field(ge=0, description="Number of failed ingestion attempts for this upload")
+    created_at: dt.datetime = Field(description="UTC timestamp when the export was uploaded")
+    processed_at: dt.datetime | None = Field(description="UTC timestamp when ingestion completed, if processed")
+
+
+class V1KeysStatus(BaseModel):
+    keys: dict[AISource, bool] = Field(description="Map of AI provider names to whether a BYOK key is configured")

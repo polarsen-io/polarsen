@@ -1,6 +1,6 @@
 from collections.abc import Iterable
 import datetime as dt
-from typing import Literal, TypedDict
+from typing import Annotated, Literal, TypedDict
 
 from padwan_ai import (
     GEMINI_MODELS,
@@ -12,7 +12,7 @@ from padwan_ai import (
     MistralClient,
     OpenAIClient,
 )
-from pydantic import BaseModel, field_validator
+from pydantic import BaseModel, Field, field_validator
 
 from polarsen.common.utils import AISource
 from .data import UserMeta
@@ -33,7 +33,7 @@ __all__ = (
 
 
 class ApiKeyPayload(BaseModel):
-    api_key: str
+    api_key: str = Field(min_length=1, max_length=1024, description="Provider API key secret to store encrypted")
 
     @field_validator("api_key")
     @classmethod
@@ -47,11 +47,13 @@ class ApiKeyPayload(BaseModel):
 
 
 class NewUser(BaseModel):
-    telegram_id: str
-    first_name: str | None = None
-    last_name: str | None = None
-    meta: UserMeta | None = None
-    api_keys: dict[AISource, str] | None = None
+    telegram_id: str = Field(min_length=1, max_length=99, description="Telegram user identifier")
+    first_name: str | None = Field(default=None, max_length=999, description="User first name")
+    last_name: str | None = Field(default=None, max_length=999, description="User last name")
+    meta: UserMeta | None = Field(default=None, description="Optional user preferences and metadata")
+    api_keys: dict[AISource, str] | None = Field(
+        default=None, description="Optional map of AI provider names to API keys"
+    )
 
     @field_validator("api_keys")
     @classmethod
@@ -68,51 +70,51 @@ class NewUser(BaseModel):
 
 
 class Chat(TypedDict):
-    id: int
-    name: str
-    cutoff_date: dt.date | None
+    id: Annotated[int, Field(gt=0, description="Unique chat archive identifier")]
+    name: Annotated[str, Field(max_length=999, description="Display name of the chat archive (may be empty)")]
+    cutoff_date: Annotated[dt.date | None, Field(description="Date of the most recent ingested message")]
 
 
 class ChatUpload(TypedDict):
-    file_id: int
-    filename: str
-    file_path: str
-    created_at: dt.datetime
-    chat_type: str
-    processed_at: dt.datetime | None
+    file_id: Annotated[int, Field(gt=0, description="Unique upload record identifier")]
+    filename: Annotated[str, Field(min_length=1, max_length=999, description="Sanitized upload filename")]
+    file_path: Annotated[str, Field(min_length=1, max_length=999, description="Object storage key for the export")]
+    created_at: Annotated[dt.datetime, Field(description="Timestamp when the export was uploaded")]
+    chat_type: Annotated[str, Field(min_length=1, description="Source platform name for the archive")]
+    processed_at: Annotated[dt.datetime | None, Field(description="Timestamp when ingestion completed, if processed")]
 
 
 class User(TypedDict):
-    id: int
-    first_name: str | None
-    last_name: str | None
-    chats: list[Chat]
-    api_keys: dict[AISource, str] | None
-    meta: dict | None
-    uploads: list[ChatUpload]
+    id: Annotated[int, Field(gt=0, description="Unique internal user identifier")]
+    first_name: Annotated[str | None, Field(description="User first name")]
+    last_name: Annotated[str | None, Field(description="User last name")]
+    chats: Annotated[list[Chat], Field(description="Chat archives accessible to the user")]
+    api_keys: Annotated[dict[AISource, str] | None, Field(description="Configured provider keys or presence map")]
+    meta: Annotated[dict | None, Field(description="User preferences and metadata")]
+    uploads: Annotated[list[ChatUpload], Field(description="Active chat export uploads owned by the user")]
 
 
 class EmbeddingResult(TypedDict):
-    summary: str
-    title: str
-    day: dt.date
-    distance: float
+    summary: Annotated[str, Field(description="Summary of the matched conversation group")]
+    title: Annotated[str, Field(description="Short title of the matched conversation group")]
+    day: Annotated[dt.date, Field(description="Calendar date of the conversation group")]
+    distance: Annotated[float, Field(ge=0.0, description="Vector distance to the query embedding (lower is closer)")]
 
 
 class AskQuestion(TypedDict):
-    response: str
-    results: list[EmbeddingResult]
-    question_id: int
+    response: Annotated[str, Field(description="Generated RAG answer for the question")]
+    results: Annotated[list[EmbeddingResult], Field(description="Retrieved conversation groups used as RAG context")]
+    question_id: Annotated[int, Field(gt=0, description="Identifier of the recorded question row")]
 
 
 class AIModel(TypedDict):
-    name: str
-    source: AISource
+    name: Annotated[str, Field(min_length=1, description="Provider model identifier")]
+    source: Annotated[AISource, Field(description="AI provider serving this model")]
 
 
 class Status(TypedDict):
-    status: str
-    message: str | None
+    status: Annotated[str, Field(min_length=1, description="Operation status string")]
+    message: Annotated[str | None, Field(description="Optional human-readable detail message")]
 
 
 ChatType = Literal["telegram"]
