@@ -243,6 +243,87 @@ def test_process_uploads_reimport_for_same_owner_appends_and_links_replies(
     assert msgs[str(cycle_a_id)]["reply_to_id"] is None and msgs[str(cycle_b_id)]["reply_to_id"] is None
 
 
+def _export(*senders: dict, name: str | None = "Test Group") -> dict:
+    """Telegram export whose i-th message has id i and the given sender fields."""
+    message = {"type": "message", "date": "2022-01-23T12:00:00", "text": "hi", "text_entities": []}
+    messages = [{**message, "id": i, **sender} for i, sender in enumerate(senders, 1)]
+    return {"name": name, "id": 42, "type": "private_group", "messages": messages}
+
+
+ALICE = {"from": "Alice", "from_id": "user1"}
+BOB = {"from": "Bob", "from_id": "user2"}
+GONE_1 = {"from": None, "from_id": "user1"}
+GONE_2 = {"from": None, "from_id": "user2"}
+
+
+@pytest.mark.parametrize(
+    "exports,expected_chat,expected_senders",
+    [
+        pytest.param(
+            [_export(GONE_1, GONE_1, GONE_2)],
+            "Test Group",
+            [("user1", ""), ("user1", ""), ("user2", "")],
+            id="deleted-accounts",
+        ),
+        pytest.param([_export({"from_id": "user1"})], "Test Group", [("user1", "")], id="missing-from"),
+        pytest.param([_export(ALICE, {})], "Test Group", [("user1", "Alice")], id="missing-from-id-skipped"),
+        pytest.param(
+            [_export({"from": "News", "from_id": "channel7"})], "Test Group", [("channel7", "News")], id="channel-post"
+        ),
+        pytest.param(
+            [_export(ALICE, GONE_1)],
+            "Test Group",
+            [("user1", "Alice"), ("user1", "Alice")],
+            id="name-kept-within-export",
+        ),
+        pytest.param([_export(GONE_1, name=None)], "Deleted account", [("user1", "")], id="deleted-private-chat"),
+        pytest.param(
+            [_export(ALICE, BOB), _export(GONE_1, BOB, name=None)],
+            "Test Group",
+            [("user1", "Alice"), ("user2", "Bob")],
+            id="reimport-keeps-known-names",
+        ),
+    ],
+)
+def test_process_uploads_unnamed_senders(
+    engine, minio_client: Minio, upload_bucket, loop, aengine, exports, expected_chat, expected_senders
+):
+    import niquests
+    from polarsen.cli.ingest import process_uploads
+    from polarsen.s3_utils import get_s3_client
+
+    telegram_id = load_chat_types(engine, as_dict=True)["telegram"]["id"]
+    user = gen_user()
+    uploads = [gen_chat_upload(user_id=user["id"], chat_type_id=telegram_id) for _ in exports]
+    for i, upload in enumerate(uploads):
+        upload["created_at"] = dt.datetime(2024, 1, 1, 10, 0, i)
+    with engine.cursor() as cur:
+        insert_many(cur, "general.users", [user])
+        insert_many(cur, "general.chat_uploads", uploads)
+    engine.commit()
+    for upload, export in zip(uploads, exports):
+        _put_json(minio_client, upload_bucket, upload["file_path"], export)
+
+    async def run():
+        async with niquests.AsyncSession() as session:
+            with get_s3_client() as s3:
+                async with aengine.transaction():
+                    return await process_uploads(session, aengine, s3)
+
+    assert len(loop.run_until_complete(run())) == len(exports)
+    assert [r["name"] for r in fetch_all(engine, "SELECT name FROM general.chats")] == [expected_chat]
+    rows = fetch_all(
+        engine,
+        """
+        SELECT cu.internal_code, cu.username
+        FROM general.chat_messages cm
+        JOIN general.chat_users cu ON cu.id = cm.chat_user_id
+        ORDER BY cm.internal_code
+        """,
+    )
+    assert [(r["internal_code"], r["username"]) for r in rows] == expected_senders
+
+
 def test_reimport_after_quarantine_creates_fresh_archive(engine, minio_client: Minio, upload_bucket, loop, aengine):
     """Owner of a quarantined archive can re-upload the same export bytes into a new clean archive."""
     import niquests
@@ -288,10 +369,21 @@ def test_reimport_after_quarantine_creates_fresh_archive(engine, minio_client: M
     [
         pytest.param("missing-s3-object", 2, 3, 2, id="missing-s3-stops-at-cap"),
         pytest.param("db-savepoint-rollback", 5, 1, 1, id="db-failure-rolls-back-savepoint"),
+        pytest.param("unencodable-text", 5, 1, 1, id="unencodable-text"),
+        pytest.param("no-sender", 5, 1, 1, id="no-message-with-a-sender"),
     ],
 )
 def test_process_uploads_isolates_failures_and_caps_retries(
-    engine, minio_client: Minio, upload_bucket, loop, monkeypatch, failure_mode, max_retries, passes, expected_errors
+    engine,
+    minio_client: Minio,
+    upload_bucket,
+    loop,
+    monkeypatch,
+    caplog,
+    failure_mode,
+    max_retries,
+    passes,
+    expected_errors,
 ):
     """Regression #24: failing uploads do not block siblings, roll back savepoints, and stop at retry cap."""
     import niquests
@@ -314,12 +406,16 @@ def test_process_uploads_isolates_failures_and_caps_retries(
     engine.commit()
 
     _put_json(minio_client, upload_bucket, good["file_path"], good_group)
-    if failure_mode == "db-savepoint-rollback":
-        oversized = gen_telegram_group()
-        oversized_text = "x" * 10_001
-        oversized["messages"][0]["text"] = oversized_text
-        oversized["messages"][0]["text_entities"] = [{"type": "plain", "text": oversized_text}]
-        _put_json(minio_client, upload_bucket, bad["file_path"], oversized)
+    bad_group = gen_telegram_group()
+    if failure_mode in ("db-savepoint-rollback", "unencodable-text"):
+        bad_text = "x" * 10_001 if failure_mode == "db-savepoint-rollback" else "xxxx\ud800"
+        bad_group["messages"][0]["text"] = bad_text
+        bad_group["messages"][0]["text_entities"] = [{"type": "plain", "text": bad_text}]
+        _put_json(minio_client, upload_bucket, bad["file_path"], bad_group)
+    elif failure_mode == "no-sender":
+        for msg in bad_group["messages"]:
+            del msg["from_id"]
+        _put_json(minio_client, upload_bucket, bad["file_path"], bad_group)
 
     monkeypatch.setattr("polarsen.cli.ingest.env.MAX_INGESTION_RETRIES", max_retries)
 
@@ -331,6 +427,14 @@ def test_process_uploads_isolates_failures_and_caps_retries(
 
     results = [loop.run_until_complete(_run_once()) for _ in range(passes)]
     assert len(results[0]) == 1 and all(r == [] for r in results[1:])
+    # asyncpg quotes the rejected row or argument, message text included
+    expected_log = {
+        "missing-s3-object": "Failed to process",
+        "db-savepoint-rollback": "violates check constraint",
+        "unencodable-text": "DataError",
+        "no-sender": "no message with a sender",
+    }[failure_mode]
+    assert expected_log in caplog.text and "xxxx" not in caplog.text
 
     uploads = {
         r["id"]: r
