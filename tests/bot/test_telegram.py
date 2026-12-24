@@ -287,6 +287,24 @@ def test_poll_offset_isolation_and_cancelled_poll_shutdown_ack():
             id="non-json-document-ignored",
         ),
         pytest.param(
+            TgUpdate(update_id=10, message=TgMessage(message_id=1, chat=TgChat(id=-100), date=1, text="hello")),
+            None,
+            id="group-text-ignored",
+        ),
+        pytest.param(
+            TgUpdate(
+                update_id=11,
+                message=TgMessage(
+                    message_id=1,
+                    chat=TgChat(id=-100),
+                    date=1,
+                    document=TgDocument(file_id="f1", file_name="chat.json", mime_type="application/json"),
+                ),
+            ),
+            None,
+            id="group-document-ignored",
+        ),
+        pytest.param(
             TgUpdate(
                 update_id=9,
                 callback_query=TgCallbackQuery(id="cb1", from_=TgUser(id=9), data="cancel"),

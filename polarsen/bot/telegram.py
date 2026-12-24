@@ -406,8 +406,12 @@ class TelegramClient:
             message_thread_id=message.reply_thread_id,
         )
 
-    async def answer_callback_query(self, callback_query_id: str) -> None:
-        await self._call("answerCallbackQuery", {"callback_query_id": callback_query_id})
+    async def answer_callback_query(self, callback_query_id: str, text: str | None = None) -> None:
+        """Acknowledge a button press, with an optional pop-up only the presser sees (200 characters at most)."""
+        payload: dict[str, object] = {"callback_query_id": callback_query_id}
+        if text is not None:
+            payload |= {"text": text, "show_alert": True}
+        await self._call("answerCallbackQuery", payload)
 
     async def edit_message_text(
         self,
