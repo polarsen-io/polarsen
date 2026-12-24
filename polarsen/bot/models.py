@@ -20,6 +20,7 @@ class Chat(TypedDict):
     id: int
     name: str
     cutoff_date: str | None
+    state: Literal["indexing", "ready", "failed"]
 
 
 class ChatUpload(TypedDict):
@@ -29,6 +30,7 @@ class ChatUpload(TypedDict):
     created_at: str
     chat_type: str
     processed_at: str | None
+    status: Literal["pending", "processed", "failed"]
 
 
 class EmbeddingResult(TypedDict):

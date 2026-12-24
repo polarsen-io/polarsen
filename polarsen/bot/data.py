@@ -22,10 +22,13 @@ class MissingApiKeyError(Exception):
     """Raised when the server has no stored BYOK API key for the requested model provider."""
 
 
+class DuplicateUploadError(Exception):
+    """Raised when the user already uploaded the same file."""
+
+
 class UserState(Enum):
     NORMAL = "normal"
     AWAITING_API_KEY = "awaiting_api_key"
-    AWAITING_CHAT_UPLOAD = "awaiting_chat_upload"
 
 
 class LastQuestion(TypedDict):
@@ -281,4 +284,6 @@ async def upload_chat(url: str, user_id: int, filename: str, mime_type: str) -> 
 
         resp = await session.post(f"{API_URI}/chats/upload", data=data, headers=headers, params=params)
 
+    if resp.status_code == HTTPStatus.CONFLICT:
+        raise DuplicateUploadError
     return _decode_response(resp, models.ChatUpload)

@@ -106,7 +106,7 @@ def _index_chat(engine, telegram_id: str) -> Chat:
     with engine.cursor() as cur:
         user_id = cur.execute("SELECT id FROM general.users WHERE telegram_id = %s", [telegram_id]).fetchone()[0]
     tg_type = load_chat_types(engine, as_dict=True)["telegram"]["id"]
-    chat = gen_chat(created_by=user_id)
+    chat = gen_chat(created_by=user_id, meta={"status": "done"})
     named = gen_chat_user(chat_id=chat["id"], chat_source_id=tg_type)
     unnamed = gen_chat_user(chat_id=chat["id"], chat_source_id=tg_type)
     unnamed["username"] = ""
@@ -148,8 +148,10 @@ def test_upload_to_sources(api_url, engine, monkeypatch, lang_code: str, lang: s
     monkeypatch.setattr(bot, "API_URI", api_url)
     monkeypatch.setattr(data, "_USERS", {})
 
+    exports = iter(("first", "first", "second"))
+
     async def _download(_session, _url) -> tuple[AsyncIterator[bytes], int]:
-        content = b'{"name": "export"}'
+        content = json.dumps({"name": next(exports)}).encode()
 
         async def _chunks():
             yield content
@@ -197,15 +199,20 @@ def test_upload_to_sources(api_url, engine, monkeypatch, lang_code: str, lang: s
             assert await _send(ask) == t("no_chats")
         assert await _send("/add_chat") == t("upload_chat")
         assert await _send("/add_chat", chat_id=-100) == t("private_only")
+        wrong_file = TgDocument(file_id="doc", file_name="messages.html", mime_type="text/html")
+        assert await _send(document=wrong_file) == t("upload_not_json")
+        too_big = TgDocument(file_id="doc", file_name="result.json", file_size=20 * 1024 * 1024 + 1)
+        assert await _send(document=too_big) == t("upload_too_big")
         if has_key:
             _save_key_elsewhere()
 
-        uploaded = await _send(
-            document=TgDocument(file_id="doc", file_name="export.json", mime_type="application/json")
-        )
+        export_file = TgDocument(file_id="doc", file_name="export.json", mime_type="application/octet-stream")
+        uploaded = await _send(document=export_file)
         assert uploaded.startswith(t("chat_uploaded"))
+        assert await _send(document=export_file) == t("upload_duplicate")
         assert (t("upload_needs_ai_key") in uploaded) is not has_key
-        assert "export.json" in await _send("/list_chats")
+        chat_list = await _send("/list_chats")
+        assert "export.json" in chat_list and t("upload_pending") in chat_list
 
         chat = _index_chat(engine, f"user{_TG_USER_ID}")
         if not has_key:
@@ -216,8 +223,10 @@ def test_upload_to_sources(api_url, engine, monkeypatch, lang_code: str, lang: s
                 assert await _send("When?") == t("no_chat_selected")
             await _press("select-model-gpt-4.1")
             assert await _send("what happened?") == t("api_key_invalid")
+            assert (await _send(document=export_file)).startswith(t("chat_uploaded"))
             assert await _send(" sk-x ") == t("api_key_saved", source="Openai")
-        assert chat["name"] in await _send(t("list_chats_btn"))
+        chat_list = await _send(t("list_chats_btn"))
+        assert chat["name"] in chat_list and t("chat_ready") in chat_list
         await _send("/select_chats")
         assert await _press(f"select-{chat['id']}") == t("selected_chat", chat=chat["name"])
         assert await _press("select-model-gpt-4.1") == t("selected_model", model="gpt-4.1")

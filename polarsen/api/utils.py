@@ -4,6 +4,7 @@ from enum import Enum
 import asyncpg
 import msgspec
 
+from polarsen import env
 from polarsen.db.crypto import decrypt_api_keys
 from .models import Chat, ChatUpload, User
 
@@ -77,13 +78,30 @@ class APIException(Exception):
 
 _GET_USER_CHATS_QUERY = textwrap.dedent(
     """
-    SELECT id, name, _last_msg.last_sent_at as cutoff_date
+    SELECT id,
+           name,
+           _last_msg.last_sent_at as cutoff_date,
+           CASE
+               WHEN meta ->> 'status' = 'failed' THEN 'failed'
+               WHEN meta ->> 'status' IS DISTINCT FROM 'done' OR _groups.nb_pending > 0 THEN 'indexing'
+               WHEN _groups.nb_embedded > 0 THEN 'ready'
+               ELSE 'failed'
+           END as state
     FROM general.chats
              left join lateral (
         select max(sent_at)::date as last_sent_at
         from general.chat_messages
         where chat_id = general.chats.id
         ) as _last_msg on true
+             left join lateral (
+        select count(e.id) as nb_embedded,
+               count(*) filter (
+                   where e.id is null and g.meta ->> 'embeddings_status' is distinct from 'failed'
+               ) as nb_pending
+        from ai.message_groups g
+                 left join ai.mistral_group_embeddings e on e.group_id = g.id
+        where g.chat_id = general.chats.id
+        ) as _groups on true
     where created_by = $1
       and NOT quarantined
     ORDER BY name desc
@@ -106,7 +124,12 @@ async def get_user_uploads(conn: asyncpg.Connection, user_id: int) -> list[ChatU
                cu.file_path,
                cu.created_at,
                ct.name as chat_type,
-               cu.processed_at
+               cu.processed_at,
+               CASE
+                   WHEN cu.processed_at IS NOT NULL THEN 'processed'
+                   WHEN cu.error_count >= $2 THEN 'failed'
+                   ELSE 'pending'
+               END as status
         FROM general.chat_uploads cu
         left join general.chat_types ct on cu.chat_type_id = ct.id
         WHERE user_id = $1
@@ -114,6 +137,7 @@ async def get_user_uploads(conn: asyncpg.Connection, user_id: int) -> list[ChatU
         ORDER BY created_at desc
         """,
         user_id,
+        env.MAX_INGESTION_RETRIES,
     )
     return [msgspec.convert(dict(upload), ChatUpload) for upload in uploads]
 

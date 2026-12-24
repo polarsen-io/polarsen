@@ -89,6 +89,7 @@ class TgDocument(msgspec.Struct):
     file_id: str
     file_name: str | None = None
     mime_type: str | None = None
+    file_size: int | None = None
 
 
 class TgMessageEntity(msgspec.Struct):

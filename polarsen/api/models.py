@@ -76,6 +76,10 @@ class Chat(TypedDict):
     id: Annotated[int, Field(gt=0, description="Unique chat archive identifier")]
     name: Annotated[str, Field(max_length=999, description="Display name of the chat archive (may be empty)")]
     cutoff_date: Annotated[dt.date | None, Field(description="Date of the most recent ingested message")]
+    state: Annotated[
+        Literal["indexing", "ready", "failed"],
+        Field(description="Whether questions about the chat can be answered yet"),
+    ]
 
 
 class ChatUpload(TypedDict):
@@ -85,6 +89,9 @@ class ChatUpload(TypedDict):
     created_at: Annotated[dt.datetime, Field(description="Timestamp when the export was uploaded")]
     chat_type: Annotated[str, Field(min_length=1, description="Source platform name for the archive")]
     processed_at: Annotated[dt.datetime | None, Field(description="Timestamp when ingestion completed, if processed")]
+    status: Annotated[
+        Literal["pending", "processed", "failed"], Field(description="Current background ingestion status")
+    ]
 
 
 class User(TypedDict):
