@@ -221,17 +221,17 @@ _MAIN_LANG = "the main language of the messages"
 
 
 @pytest.mark.parametrize(
-    "source,lang,expected_lang,expected_temperature,expected_options",
+    "source,lang,nb_messages,expected_lang,expected_temperature,expected_options",
     [
-        pytest.param("gemini", None, _MAIN_LANG, 0, {"temperature": 0, "seed": 2604}, id="gemini"),
-        pytest.param("mistral", None, _MAIN_LANG, 0, {"random_seed": 2604}, id="mistral"),
-        pytest.param("openai", None, _MAIN_LANG, 1.0, {"seed": 2604, "reasoning_effort": "none"}, id="openai"),
-        pytest.param("grok", None, _MAIN_LANG, 0, {"seed": 2604, "reasoning_effort": "none"}, id="grok"),
-        pytest.param("mistral", "english", "english", 0, {"random_seed": 2604}, id="lang-override"),
+        pytest.param("gemini", None, 3, _MAIN_LANG, 0, {"temperature": 0, "seed": 2604}, id="gemini"),
+        pytest.param("mistral", None, 1, _MAIN_LANG, 0, {"random_seed": 2604}, id="mistral"),
+        pytest.param("openai", None, 3, _MAIN_LANG, 1.0, {"seed": 2604, "reasoning_effort": "none"}, id="openai"),
+        pytest.param("grok", None, 3, _MAIN_LANG, 0, {"seed": 2604, "reasoning_effort": "none"}, id="grok"),
+        pytest.param("mistral", "english", 4, "english", 0, {"random_seed": 2604}, id="lang-override"),
     ],
 )
 def test_segmentation_request(
-    loop, engine, monkeypatch, source, lang, expected_lang, expected_temperature, expected_options
+    loop, engine, monkeypatch, source, lang, nb_messages, expected_lang, expected_temperature, expected_options
 ):
     """What each default model is sent, with only the provider call stubbed."""
     user = gen_user()
@@ -243,7 +243,7 @@ def test_segmentation_request(
         gen_chat_message(
             chat_user_id=chat_user["id"], chat_id=chat["id"], sent_at=DEFAULT_DATETIME + dt.timedelta(minutes=i)
         )
-        for i in range(3)
+        for i in range(nb_messages)
     ]
     with engine.cursor() as cur:
         insert_many(cur, "general.users", [user])
@@ -286,11 +286,78 @@ def test_segmentation_request(
     [(prompt, temperature, options)] = sent
     assert f"title of the conversation in {expected_lang}." in prompt
     assert f"summary of the conversation in {expected_lang} " in prompt
+    assert f"MUST NOT have less than {min(3, nb_messages)} integers" in prompt
     assert (temperature, options) == (expected_temperature, expected_options)
     assert fetch_all(engine, "SELECT title FROM ai.message_groups") == [{"title": "Trip"}]
     [request] = fetch_all(engine, "SELECT payload FROM ai.requests")
     stored = request["payload"].get("generationConfig", request["payload"])
     assert stored["temperature"] == expected_temperature
+
+
+@pytest.mark.parametrize(
+    "new_messages,legacy,expected",
+    [
+        pytest.param([], False, [], id="nothing-new"),
+        pytest.param([(0, "later that day")], False, [["later that day"]], id="day-already-grouped"),
+        pytest.param([(0, "same day"), (1, "next day")], False, [["same day"], ["next day"]], id="two-days"),
+        pytest.param([(0, ""), (1, "")], False, [], id="media-only"),
+        pytest.param([(0, "same day")], True, [["same day"]], id="grouped-before-last-msg-id"),
+    ],
+)
+def test_segmentation_reruns_only_on_new_messages(loop, engine, monkeypatch, new_messages, legacy, expected):
+    """`new_messages` are (days after the first message, text), imported once the chat is grouped."""
+    user = gen_user()
+    chat = gen_chat(created_by=user["id"])
+    chat_user = gen_chat_user(
+        chat_id=chat["id"], chat_source_id=load_chat_types(engine, as_dict=True)["telegram"]["id"]
+    )
+    sent: list[list[str]] = []
+
+    async def _fake_fetch(*, messages, **_kwargs):
+        sent.append([m["m"] for m in messages])
+        reply = [{"title": "Trip", "summary": "Plan", "ids": [m["id"] for m in messages]}]
+        return json.dumps(reply), {"total": 1, "input": 1, "output": 0}, {}
+
+    monkeypatch.setattr(v2, "_fetch_segmentation", _fake_fetch)
+
+    from polarsen.pg import get_conn
+
+    async def _group() -> None:
+        async with get_conn(PG_URL) as conn:
+            await v2.run_group_messages(conn, chat_id=chat["id"], user_id=user["id"], model_name=MODELS["mistral"])
+
+    def _import(first_id: int, items: list[tuple[int, str]]) -> None:
+        messages = [
+            {
+                **gen_chat_message(chat_user["id"], chat["id"], text, DEFAULT_DATETIME + dt.timedelta(days=days)),
+                "id": first_id + i,
+            }
+            for i, (days, text) in enumerate(items)
+        ]
+        with engine.cursor() as cur:
+            if messages:
+                insert_many(cur, "general.chat_messages", messages)
+        engine.commit()
+
+    with engine.cursor() as cur:
+        insert_many(cur, "general.users", [user])
+        insert_many(cur, "general.chats", [chat])
+        insert_many(cur, "general.chat_users", [chat_user])
+    _import(1, [(0, "first"), (0, "second")])
+    loop.run_until_complete(_group())
+    assert sent == [["first", "second"]]
+    if legacy:
+        with engine.cursor() as cur:
+            cur.execute("UPDATE ai.message_groups SET meta = meta - 'last_msg_id'")
+        engine.commit()
+
+    sent.clear()
+    _import(3, new_messages)
+    loop.run_until_complete(_group())
+    assert sent == expected
+    sent.clear()
+    loop.run_until_complete(_group())
+    assert sent == []
 
 
 def test_segmentation_listener_isolates_bad_token_and_redacts_key(loop, engine, monkeypatch):

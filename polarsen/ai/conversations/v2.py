@@ -66,6 +66,7 @@ _MESSAGES_BY_DATE = """
                              left join general.chat_users cu on cu.id = cm.chat_user_id
                     where cm.message <> ''
                       and cm.sent_at::date = any ($1)
+                      and cm.id > $3
                       and cm.id in (select id from general.message_replies_view)
                       and cm.chat_id = $2
                     order by cm.sent_at asc
@@ -73,10 +74,10 @@ _MESSAGES_BY_DATE = """
 
 
 async def get_messages_by_dates(
-    conn: asyncpg.Connection, chat_id: int, dates: list[dt.date], force: bool = False
+    conn: asyncpg.Connection, chat_id: int, dates: list[dt.date], force: bool = False, after_id: int = 0
 ) -> tuple[Iterable[MessageLite], int]:
-    """Retrieve messages (and later replies to them) for the given dates."""
-    _data = await conn.fetch(_MESSAGES_BY_DATE, dates, chat_id)
+    """Retrieve messages (and later replies to them) for the given dates, saved after message `after_id`."""
+    _data = await conn.fetch(_MESSAGES_BY_DATE, dates, chat_id, after_id)
     return (msgspec.convert(dict(x), MessageLite) for x in _data), len(_data)
 
 
@@ -128,7 +129,7 @@ async def _fetch_segmentation(
     timeout: float = 60,
 ) -> tuple[str, UsageToken, dict]:
     """Fetch conversation segmentation JSON from the configured LLM provider via padwan-ai."""
-    system_prompt = _PROMPT.format(lang=lang or _MESSAGES_LANG, nb_min_messages=NB_MIN_MESSAGES)
+    system_prompt = _PROMPT.format(lang=lang or _MESSAGES_LANG, nb_min_messages=min(NB_MIN_MESSAGES, len(messages)))
     msg_text = "[MESSAGES]" + json.dumps(messages) + "[/MESSAGES]"
     users_text = "[USERS]" + json.dumps(users) + "[/USERS]"
     chat_messages: list[ChatMessage] = [
@@ -278,19 +279,34 @@ class ParamsV2(TypedDict):
     disable_thinking: NotRequired[bool]
 
 
-async def _get_processed_days(conn: asyncpg.Connection, chat_id: int) -> set[dt.date]:
-    """Return the set of days that already have at least one grouped message."""
+async def _get_days_to_group(
+    conn: asyncpg.Connection, chat_id: int, from_date: dt.date | None = None, force: bool = False
+) -> dict[dt.date, int]:
+    """Map each day holding ungrouped messages to the last message its previous grouping saw, or 0."""
+    # Groups saved without last_msg_id count from their last grouped message
     query = """
-            select distinct (mg.meta ->> 'day') ::date as day
-            from ai.message_group_chats mgc
-                inner join general.chat_messages cm
-            on mgc.msg_id = cm.id
-                left join ai.message_groups mg on mg.id = mgc.group_id
+            with grouped as (
+                select (meta ->> 'day')::date as day,
+                       max(coalesce(
+                               (meta ->> 'last_msg_id')::bigint,
+                               (select max(msg_id) from ai.message_group_chats where group_id = mg.id)
+                           )) as last_msg_id
+                from ai.message_groups mg
+                where chat_id = $1 and not $3
+                group by 1
+            )
+            select cm.sent_at::date as day, coalesce(g.last_msg_id, 0) as last_msg_id
+            from general.chat_messages cm
+                left join grouped g on g.day = cm.sent_at::date
             where cm.chat_id = $1
-            order by day
+              and cm.message <> ''
+              and ($2::date is null or cm.sent_at::date >= $2)
+              and cm.id > coalesce(g.last_msg_id, 0)
+            group by 1, 2
+            order by 1
             """
-    rows = await conn.fetch(query, chat_id)
-    return {x["day"] for x in rows}
+    rows = await conn.fetch(query, chat_id, from_date, force)
+    return {x["day"]: x["last_msg_id"] for x in rows}
 
 
 async def run_group_messages(
@@ -315,31 +331,22 @@ async def run_group_messages(
 
     _method_id = await GROUPING_V2.upsert(conn)
 
-    if not _days:
-        from_date = params.get("from_date")
-        processed_days = set() if force else await _get_processed_days(conn, chat_id)
-        days = await conn.fetch(
-            """
-            SELECT distinct cm.sent_at::date as d
-            from general.chat_messages cm
-            where cm.chat_id = $1
-              and ($2::date is null or cm.sent_at::date >= $2)
-            order by d
-            """,
-            chat_id,
-            from_date,
-        )
-        nb_days = len(days)
-        _days = (x["d"] for x in days if x["d"] not in processed_days)
-    else:
-        nb_days = len(_days)
+    # Explicitly requested days are grouped again in full
+    days_to_group = (
+        dict.fromkeys(_days, 0) if _days else await _get_days_to_group(conn, chat_id, params.get("from_date"), force)
+    )
+    nb_days = len(days_to_group)
     logs.info(f"Found {nb_days} days to process")
 
     nb_messages, nb_discussions, nb_input_tokens, nb_output_tokens = 0, 0, 0, 0
     run_id = uuid.uuid4()
-    for day in track(_days, disable=not show_progress, show_speed=True, description="Days..."):
-        _day: dt.date = day
-        messages, _nb_messages = await get_messages_by_dates(conn, dates=[_day], chat_id=chat_id, force=force)
+    for _day, after_id in track(
+        days_to_group.items(), disable=not show_progress, show_speed=True, description="Days..."
+    ):
+        _messages, _nb_messages = await get_messages_by_dates(
+            conn, dates=[_day], chat_id=chat_id, force=force, after_id=after_id
+        )
+        messages = list(_messages)
         nb_messages += _nb_messages
         start = time.time()
 
@@ -375,7 +382,7 @@ async def run_group_messages(
         async with conn.transaction():
             await Requests.update(conn, request_meta)
 
-            group_meta = {"day": _day.isoformat()}
+            group_meta = {"day": _day.isoformat(), "last_msg_id": max((m["id"] for m in messages), default=after_id)}
             for discussion in track(
                 discussions, disable=not show_progress, show_speed=True, description="Discussions..."
             ):

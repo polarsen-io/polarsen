@@ -85,6 +85,47 @@ def test_load_save_telegram_group(data, expected, loop, aengine, engine, monkeyp
     assert [m["message"] for m in messages_db] == expected["messages"]
 
 
+@pytest.mark.parametrize(
+    "status,new_message,expected",
+    [
+        pytest.param("done", True, None, id="indexed-chat-waits-again"),
+        pytest.param("done", False, "done", id="same-export-changes-nothing"),
+        pytest.param("processing", True, None, id="arrived-while-indexing"),
+        pytest.param("processing", False, "done", id="same-export-while-indexing"),
+        pytest.param("failed", True, "failed", id="failed-chat-stays-failed"),
+    ],
+)
+def test_reimport_requeues_chat_with_new_messages(status, new_message, expected, loop, aengine, engine):
+    from polarsen.db.chat import DbChat, TelegramGroup
+
+    def save(export: dict) -> int:
+        group = TelegramGroup.load(json.dumps(export).encode())
+        return loop.run_until_complete(group.save(aengine, created_by=USER["id"]))
+
+    def stored_status() -> str | None:
+        (row,) = fetch_all(engine, "SELECT meta ->> 'status' AS status FROM general.chats")
+        engine.commit()
+        return row["status"]
+
+    export = gen_telegram_group()
+    messages = export["messages"]
+    chat_id = save({**export, "messages": messages[:-1]})
+    with engine.cursor() as cur:
+        cur.execute("UPDATE general.chats SET meta = jsonb_build_object('status', %s::text)", [status])
+    engine.commit()
+
+    save(export if new_message else {**export, "messages": messages[:-1]})
+    if status == "processing":
+        assert stored_status() == "processing"
+        loop.run_until_complete(DbChat.set_processing_done(aengine, [chat_id]))
+    assert stored_status() == expected
+
+    # The next run ends normally
+    loop.run_until_complete(DbChat.set_is_processing(aengine, [chat_id]))
+    loop.run_until_complete(DbChat.set_processing_done(aengine, [chat_id]))
+    assert stored_status() == "done"
+
+
 FAILED = {"status": "failed", "attempts": 5, "retry_after": None}
 REQUEUE_CHATS = {
     "keyed": (True, False, FAILED),
