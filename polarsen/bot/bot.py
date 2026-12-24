@@ -10,7 +10,7 @@ from polarsen.logs import logs
 from .data import MissingApiKeyError, User, UserState, ask_question, give_feedback, upload_chat
 from .env import API_URI, api_headers
 from .html import escape_html, sanitize_html, split_html, tg_len
-from .intl import TranslateFn
+from .intl import TranslateFn, i18n
 from .models import Chat, ChatUpload, SourcedEmbeddingResult
 from .telegram import (
     ReplyMarkup,
@@ -267,8 +267,6 @@ async def handle_callback_queries(client: TelegramClient, update: TgUpdate) -> N
         question_id = query.data.removeprefix(CallbackPrefix.show_context.value)
         if not _is_accessible_message(query.message):
             logs.warning("Query message is not accessible, cannot show context.")
-        elif query.message.chat.id != user.telegram_id:
-            await client.reply(query.message, user.t("context_private_only"))
         elif user.last_question is None or str(user.last_question["question_id"]) != question_id:
             await client.reply(query.message, user.t("context_unavailable"))
         else:
@@ -536,19 +534,37 @@ def _parse_command(message: TgMessage, *, bot_username: str | None = None) -> tu
     return True, cmd
 
 
+@handle_errors
+async def refuse_group_handler(client: TelegramClient, update: TgUpdate) -> None:
+    """Point someone using the bot in a group to the private chat."""
+    lang = (update.effective_user.language_code if update.effective_user else None) or "en"
+    text = i18n.get(lang, "private_only")
+    if update.callback_query is not None:
+        await client.answer_callback_query(update.callback_query.id, text)
+    elif update.message is not None:
+        await client.reply(update.message, text)
+
+
 async def _dispatch(client: TelegramClient, update: TgUpdate, *, bot_username: str | None = None) -> None:
     """Route a Telegram update to its matching command, callback, document, or message handler."""
+    # Group IDs are negative: answers, keys and uploads stay in the private chat
     if update.callback_query is not None:
-        await handle_callback_queries(client, update)
+        origin = update.callback_query.message
+        in_group = origin is not None and origin.chat.id < 0
+        await (refuse_group_handler if in_group else handle_callback_queries)(client, update)
         return
     msg = update.message
     if msg is None:
+        return
+    is_command, cmd = _parse_command(msg, bot_username=bot_username)
+    if msg.chat.id < 0:
+        if cmd in _COMMAND_HANDLERS:
+            await refuse_group_handler(client, update)
         return
     if msg.document is not None and msg.document.mime_type == "application/json":
         await handle_file_upload(client, update)
         return
     if msg.text is not None:
-        is_command, cmd = _parse_command(msg, bot_username=bot_username)
         if is_command:
             handler = _COMMAND_HANDLERS.get(cmd) if cmd is not None else None
             if handler is not None:

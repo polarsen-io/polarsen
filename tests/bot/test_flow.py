@@ -78,7 +78,7 @@ class _Telegram:
         result: object = {"message_id": 1, "chat": {"id": 1}, "date": 1}
         if method == "getFile":
             result = {"file_id": "doc", "file_path": "documents/export.json"}
-        elif method in ("sendMessage", "editMessageText"):
+        elif "text" in json:
             self.payloads.append(json)
             if rows := json.get("reply_markup", {}).get("inline_keyboard"):
                 self.buttons = [button["callback_data"] for row in rows for button in row]
@@ -175,8 +175,8 @@ def test_upload_to_sources(api_url, engine, monkeypatch, lang_code: str, lang: s
     telegram = _Telegram()
     tg = TelegramClient("123:token", session=telegram)
 
-    async def _send(text: str | None = None, document: TgDocument | None = None) -> str:
-        message = _message(text, document)
+    async def _send(text: str | None = None, document: TgDocument | None = None, chat_id: int = _TG_USER_ID) -> str:
+        message = _message(text, document, chat_id=chat_id)
         message.from_ = tg_user
         await bot._dispatch(tg, TgUpdate(update_id=1, message=message))
         return telegram.pop()
@@ -196,6 +196,7 @@ def test_upload_to_sources(api_url, engine, monkeypatch, lang_code: str, lang: s
         for ask in ("/list_chats", t("list_chats_btn")):
             assert await _send(ask) == t("no_chats")
         assert await _send("/add_chat") == t("upload_chat")
+        assert await _send("/add_chat", chat_id=-100) == t("private_only")
         if has_key:
             _save_key_elsewhere()
 
@@ -238,7 +239,8 @@ def test_upload_to_sources(api_url, engine, monkeypatch, lang_code: str, lang: s
         assert all("reply_markup" not in p for p in first_parts) and "reply_markup" in last_part
         latest_context = telegram.buttons[0]
         assert await _press(show_context) == t("context_unavailable")
-        assert await _press(latest_context, chat_id=-100) == t("context_private_only")
+        assert await _press(latest_context, chat_id=-100) == t("private_only")
+        assert "chat_id" not in telegram.last[0]
 
         # An unsaved selection survives the refresh
         data._USERS[_TG_USER_ID].selected_model = "gpt-5.4"
