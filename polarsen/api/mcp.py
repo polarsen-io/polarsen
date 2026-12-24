@@ -26,6 +26,7 @@ from pydantic import Field
 from starlette import status
 from starlette.types import Receive, Scope, Send
 
+from polarsen.common.chat import DEFAULT_ASK_MODEL
 from polarsen.db.tokens import AuthenticatedToken, TokenScope
 from .dependencies import acquire_conn, require_user_token
 from .utils import APIException
@@ -275,7 +276,7 @@ async def _ask_chat(
     chat_id: int = Field(gt=0, description="Unique chat archive identifier to query"),
     question: str = Field(min_length=1, max_length=4000, description="Question to answer using RAG over the chat"),
     model: str = Field(
-        default="gpt-4.1",
+        default=DEFAULT_ASK_MODEL,
         min_length=1,
         max_length=128,
         description="Supported AI model identifier from /v1/models",

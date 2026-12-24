@@ -15,6 +15,7 @@ from .models import gemini, grok, mistral, openai, self_hosted
 __all__ = (
     "AISource",
     "ENV_VARS",
+    "REASONING_OFF_MODELS",
     "RejectedAPIKeyError",
     "create_llm_client",
     "detect_rejected_key",
@@ -32,6 +33,9 @@ ENV_VARS: dict[AISource, str | None] = {
     "openai": env.OPENAI_API_KEY,
     "grok": env.GROK_API_KEY,
 }
+
+# These reason unless told `reasoning_effort: none`
+REASONING_OFF_MODELS = ("gpt-6-luna", "grok-4.3")
 
 
 class RejectedAPIKeyError(Exception):
@@ -154,7 +158,9 @@ def create_llm_client(
             if disable_thinking and gemini.is_thinking_only_model(resolved_model):
                 logs.warning(f"Model {resolved_model!r} is a thinking-only model, enabling thinking.")
                 disable_thinking = False
-            thinking_config: ThinkingConfig | None = {"thinkingBudget": 0} if disable_thinking else None
+            thinking_config: ThinkingConfig | None = (
+                {"thinkingBudget": 0} if disable_thinking and gemini.supports_thinking_budget(resolved_model) else None
+            )
             return GeminiClient(
                 model=resolved_model,
                 api_key=resolve_api_key(api_key, env.GEMINI_API_KEY, "GEMINI_API_KEY"),
@@ -163,7 +169,7 @@ def create_llm_client(
                 thinking_config=thinking_config,
             )
         case "openai":
-            resolved_temp = 1.0 if resolved_model in ("gpt-5-mini", "gpt-5-nano") else temperature
+            resolved_temp = 1.0 if resolved_model in ("gpt-5-mini", "gpt-5-nano", "gpt-6-luna") else temperature
             return OpenAIClient(
                 model=resolved_model,
                 api_key=resolve_api_key(api_key, env.OPENAI_API_KEY, "OPENAI_API_KEY"),

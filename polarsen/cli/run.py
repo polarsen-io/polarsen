@@ -93,7 +93,9 @@ async def _listen_chat_groups(
     pg_url=Derived(get_pg_url),
     nb_workers: int = Option(DEFAULT_NB_WORKERS, "--workers", help="Number of concurrent workers"),
     sleep_no_data: int = Option(SLEEP_NO_DATA, "--sleep-no-data", help="Seconds to sleep when no data is found"),
-    model_name: str = Option(v2.SEGMENTATION_MODEL, "--model", help="Model to use for the segmentation"),
+    model_name: str | None = Option(
+        None, "--model", help="Model to use for the segmentation (default: picked from each chat owner's API keys)"
+    ),
     embedding_model_name: str = Option(
         DEFAULT_EMBEDDING_MODEL, "--embedding-model", help="Model to use for embeddings"
     ),
@@ -103,13 +105,13 @@ async def _listen_chat_groups(
     Listen for new chats to be grouped into discussions and process them indefinitely.
     """
     get_fernet()
-    params: v2.ParamsV2 = {
-        "model_name": model_name,
-    }
+    params: v2.ParamsV2 = {}
+    if model_name is not None:
+        params["model_name"] = model_name
     if temperature is not None:
         params["temperature"] = temperature
 
-    logs.info(f"Starting segmentation listeners with model {model_name!r} and params: {params}")
+    logs.info(f"Starting segmentation listeners with model {model_name or 'per chat owner'!r} and params: {params}")
     logs.info(f"Starting embeddings listeners with model {embedding_model_name!r}")
 
     async with get_pool(pg_url) as pool:

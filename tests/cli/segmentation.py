@@ -1,17 +1,36 @@
+import datetime as dt
+import json
 import unittest.mock
 from contextlib import nullcontext
 
+from padwan_ai import GeminiClient, GrokClient, MistralClient, OpenAIClient
 import psycopg
 import pytest
 from tracktolib.pg_sync import fetch_all, insert_many
 
-from polarsen.db.crypto import ENC_PREFIX, encrypt_api_keys
+from polarsen.ai.conversations import v2
+from polarsen.api.models import MODELS as OFFERED_MODELS
+from polarsen.common.models import gemini, grok, mistral, openai
+from polarsen.common.utils import get_source_from_model
+from polarsen.db.crypto import ENC_PREFIX, encrypt_api_keys, encrypt_secret
 from tests.conftest import PG_URL
-from tests.data.db import gen_chat, gen_user
+from tests.data.db import DEFAULT_DATETIME, gen_chat, gen_chat_message, gen_chat_user, gen_user, load_chat_types
+
+MODELS = v2.SEGMENTATION_MODELS
+NO_KEY = {"api_keys": {"gemini": "   "}}
+GEMINI_KEY = {"api_keys": {"gemini": "1234"}}
 
 
-def _insert_chats(engine: psycopg.Connection, chat_meta: dict | None = None, quarantined: bool = False):
-    users = [gen_user(api_keys={"gemini": "   "}), gen_user(api_keys=encrypt_api_keys({"gemini": "1234"}))]
+def _insert_chats(
+    engine: psycopg.Connection, owners: list[dict], chat_meta: dict | None = None, quarantined: bool = False
+):
+    """Insert one chat per owner, given as `gen_user` kwargs with plaintext keys."""
+    users = []
+    for owner in owners:
+        api_keys = {k: encrypt_secret(v) if v.strip() else v for k, v in owner["api_keys"].items()}
+        users.append(gen_user(api_keys=api_keys, meta=owner.get("meta")))
+    if not users:
+        return
     chats = [gen_chat(created_by=u["id"], meta=chat_meta, quarantined=quarantined) for u in users]
     with engine.cursor() as cur:
         insert_many(cur, "general.users", users)
@@ -19,24 +38,147 @@ def _insert_chats(engine: psycopg.Connection, chat_meta: dict | None = None, qua
     engine.commit()
 
 
+def _owner(selected_model: str | None = None, **api_keys: str) -> dict:
+    return {"api_keys": api_keys, "meta": {"selected_model": selected_model} if selected_model else None}
+
+
 @pytest.mark.parametrize(
-    "seed,chat_meta,quarantined,only_with_keys,error,expected_calls,expected_statuses",
+    "owners,model_name,chat_meta,quarantined,only_with_keys,error,expected_calls,expected_statuses",
     [
-        pytest.param(False, None, False, True, None, 0, [], id="no-data"),
-        pytest.param(True, None, False, True, None, 1, [None, "done"], id="only-with-keys"),
-        pytest.param(True, None, False, False, None, 2, ["done", "done"], id="all-chats"),
+        pytest.param([], "gemini", None, False, True, None, [], [], id="no-data"),
         pytest.param(
-            True, {"status": "processing"}, False, False, None, 0, ["processing", "processing"], id="processing-ignored"
+            [NO_KEY, GEMINI_KEY],
+            "gemini",
+            None,
+            False,
+            True,
+            None,
+            [("gemini", "1234")],
+            [None, "done"],
+            id="only-with-keys",
         ),
-        pytest.param(True, None, True, False, None, 0, [None, None], id="quarantined-ignored"),
-        pytest.param(True, None, False, False, RuntimeError("boom"), 1, ["error", None], id="error-recorded"),
+        pytest.param(
+            [NO_KEY, GEMINI_KEY],
+            "gemini",
+            None,
+            False,
+            False,
+            None,
+            [("gemini", None), ("gemini", "1234")],
+            ["done", "done"],
+            id="all-chats",
+        ),
+        pytest.param(
+            [NO_KEY, GEMINI_KEY],
+            "gemini",
+            {"status": "processing"},
+            False,
+            False,
+            None,
+            [],
+            ["processing", "processing"],
+            id="processing-ignored",
+        ),
+        pytest.param(
+            [NO_KEY, GEMINI_KEY], "gemini", None, True, False, None, [], [None, None], id="quarantined-ignored"
+        ),
+        pytest.param(
+            [NO_KEY, GEMINI_KEY],
+            "gemini",
+            None,
+            False,
+            False,
+            RuntimeError("boom"),
+            [("gemini", None)],
+            ["error", None],
+            id="error-recorded",
+        ),
+        pytest.param([_owner(mistral="m")], "gemini", None, False, True, None, [], [None], id="model-needs-its-source"),
+        pytest.param(
+            [_owner(gemini="g"), _owner(mistral="m"), _owner(openai="o"), _owner(grok="x")],
+            None,
+            None,
+            False,
+            True,
+            None,
+            [(MODELS["gemini"], "g"), (MODELS["mistral"], "m"), (MODELS["openai"], "o"), (MODELS["grok"], "x")],
+            ["done"] * 4,
+            id="each-provider",
+        ),
+        pytest.param(
+            [_owner("gpt-5.4", gemini="g", openai="o")],
+            None,
+            None,
+            False,
+            True,
+            None,
+            [(MODELS["openai"], "o")],
+            ["done"],
+            id="selected-model-source",
+        ),
+        pytest.param(
+            [_owner("gpt-5.4", grok="x", mistral="m")],
+            None,
+            None,
+            False,
+            True,
+            None,
+            [(MODELS["mistral"], "m")],
+            ["done"],
+            id="selected-source-without-key",
+        ),
+        pytest.param(
+            [_owner("gpt-5.4", gemini="g", openai="o")],
+            None,
+            {"status": "error", "attempts": 1},
+            False,
+            True,
+            None,
+            [(MODELS["gemini"], "g")],
+            ["done"],
+            id="next-key-after-failure",
+        ),
+        pytest.param(
+            [_owner("gone-model", grok="x", openai="o")],
+            None,
+            None,
+            False,
+            True,
+            None,
+            [(MODELS["openai"], "o")],
+            ["done"],
+            id="unknown-selected-model",
+        ),
+        pytest.param(
+            [NO_KEY, _owner(other="k"), _owner(self_hosted="k")],
+            None,
+            None,
+            False,
+            True,
+            None,
+            [],
+            [None, None, None],
+            id="unusable-keys",
+        ),
+        pytest.param(
+            [NO_KEY], None, None, False, False, None, [(MODELS["gemini"], None)], ["done"], id="all-chats-default-model"
+        ),
     ],
 )
 def test_segmentation_listener(
-    loop, engine, monkeypatch, seed, chat_meta, quarantined, only_with_keys, error, expected_calls, expected_statuses
+    loop,
+    engine,
+    monkeypatch,
+    owners,
+    model_name,
+    chat_meta,
+    quarantined,
+    only_with_keys,
+    error,
+    expected_calls,
+    expected_statuses,
 ):
-    if seed:
-        _insert_chats(engine, chat_meta=chat_meta, quarantined=quarantined)
+    _insert_chats(engine, owners, chat_meta=chat_meta, quarantined=quarantined)
 
     mock_fn = unittest.mock.AsyncMock(side_effect=error)
     monkeypatch.setattr("polarsen.cli.listener.v2.run_group_messages", mock_fn)
@@ -48,7 +190,7 @@ def test_segmentation_listener(
             await process_chat_groups_worker(
                 pool=pool,
                 worker_id=0,
-                params={"model_name": "gemini"},
+                params={"model_name": model_name} if model_name else {},
                 sleep_no_data=0,
                 run_forever=False,
                 only_with_keys=only_with_keys,
@@ -57,14 +199,98 @@ def test_segmentation_listener(
     with nullcontext() if error is None else pytest.raises(RuntimeError, match="boom"):
         loop.run_until_complete(_run())
 
-    assert mock_fn.await_count == expected_calls
-    if only_with_keys and expected_calls == 1:
-        assert mock_fn.await_args is not None
-        assert mock_fn.await_args.kwargs["api_key"] == "1234"
-    elif not only_with_keys and expected_calls == 2:
-        assert [c.kwargs["api_key"] for c in mock_fn.await_args_list] == [None, "1234"]
+    assert [(c.kwargs["model_name"], c.kwargs["api_key"]) for c in mock_fn.await_args_list] == expected_calls
     chats = fetch_all(engine, "SELECT meta FROM general.chats ORDER BY id")
     assert [c["meta"]["status"] if c["meta"] else None for c in chats] == expected_statuses
+
+
+@pytest.mark.parametrize("source,model_name", [pytest.param(s, m, id=s) for s, m in MODELS.items()])
+def test_default_segmentation_model(source, model_name):
+    catalogues = {
+        "gemini": gemini.GEMINI_MODELS,
+        "mistral": mistral.MISTRAL_MODELS,
+        "openai": openai.OPENAI_MODELS,
+        "grok": grok.GROK_MODELS,
+    }
+    assert get_source_from_model(model_name) == source
+    assert model_name in catalogues[source]
+    assert model_name in {m["name"] for m in OFFERED_MODELS}
+
+
+_MAIN_LANG = "the main language of the messages"
+
+
+@pytest.mark.parametrize(
+    "source,lang,expected_lang,expected_temperature,expected_options",
+    [
+        pytest.param("gemini", None, _MAIN_LANG, 0, {"temperature": 0, "seed": 2604}, id="gemini"),
+        pytest.param("mistral", None, _MAIN_LANG, 0, {"random_seed": 2604}, id="mistral"),
+        pytest.param("openai", None, _MAIN_LANG, 1.0, {"seed": 2604, "reasoning_effort": "none"}, id="openai"),
+        pytest.param("grok", None, _MAIN_LANG, 0, {"seed": 2604, "reasoning_effort": "none"}, id="grok"),
+        pytest.param("mistral", "english", "english", 0, {"random_seed": 2604}, id="lang-override"),
+    ],
+)
+def test_segmentation_request(
+    loop, engine, monkeypatch, source, lang, expected_lang, expected_temperature, expected_options
+):
+    """What each default model is sent, with only the provider call stubbed."""
+    user = gen_user()
+    chat = gen_chat(created_by=user["id"])
+    chat_user = gen_chat_user(
+        chat_id=chat["id"], chat_source_id=load_chat_types(engine, as_dict=True)["telegram"]["id"]
+    )
+    messages = [
+        gen_chat_message(
+            chat_user_id=chat_user["id"], chat_id=chat["id"], sent_at=DEFAULT_DATETIME + dt.timedelta(minutes=i)
+        )
+        for i in range(3)
+    ]
+    with engine.cursor() as cur:
+        insert_many(cur, "general.users", [user])
+        insert_many(cur, "general.chats", [chat])
+        insert_many(cur, "general.chat_users", [chat_user])
+        insert_many(cur, "general.chat_messages", messages)
+    engine.commit()
+
+    reply = json.dumps([{"title": "Trip", "summary": "Plan", "ids": [m["id"] for m in messages]}])
+    token = {"total": 1, "input": 1, "output": 0}
+    sent: list[tuple[str, float, dict | None]] = []
+
+    async def fake_complete_chat(self, chat_messages, *, extra_params=None, **_kwargs):
+        sent.append((chat_messages[0]["content"], self.temperature, extra_params))
+        return {"content": reply, "finish_reason": "stop"}, token
+
+    async def fake_complete(self, body, *_args):
+        sent.append((body["systemInstruction"]["parts"][0]["text"], self.temperature, body["generationConfig"]))
+        return {"candidates": [{"content": {"parts": [{"text": reply}]}}]}, token
+
+    for client_cls in (MistralClient, OpenAIClient, GrokClient):
+        monkeypatch.setattr(client_cls, "complete_chat", fake_complete_chat)
+    monkeypatch.setattr(GeminiClient, "complete", fake_complete)
+
+    from polarsen.pg import get_conn
+
+    async def _run():
+        async with get_conn(PG_URL) as conn:
+            await v2.run_group_messages(
+                conn,
+                chat_id=chat["id"],
+                user_id=user["id"],
+                api_key="key",
+                model_name=MODELS[source],
+                **({"lang": lang} if lang else {}),
+            )
+
+    loop.run_until_complete(_run())
+
+    [(prompt, temperature, options)] = sent
+    assert f"title of the conversation in {expected_lang}." in prompt
+    assert f"summary of the conversation in {expected_lang} " in prompt
+    assert (temperature, options) == (expected_temperature, expected_options)
+    assert fetch_all(engine, "SELECT title FROM ai.message_groups") == [{"title": "Trip"}]
+    [request] = fetch_all(engine, "SELECT payload FROM ai.requests")
+    stored = request["payload"].get("generationConfig", request["payload"])
+    assert stored["temperature"] == expected_temperature
 
 
 def test_segmentation_listener_isolates_bad_token_and_redacts_key(loop, engine, monkeypatch):

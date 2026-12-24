@@ -6,11 +6,13 @@ import textwrap
 from dataclasses import dataclass, field
 
 import asyncpg
-from padwan_ai import ChatMessage
+from padwan_ai import ChatMessage, GrokClient, OpenAIClient
 
 from polarsen.db import UsageToken
 from .search import CloseEmbedding, search_close_messages
-from .utils import AISource, detect_rejected_key, get_source_from_model, open_llm_client
+from .utils import REASONING_OFF_MODELS, AISource, detect_rejected_key, get_source_from_model, open_llm_client
+
+DEFAULT_ASK_MODEL = "gpt-6-luna"
 
 ASK_SYSTEM_PROMPT = textwrap.dedent("""
 You are a helpful assistant that answers questions based on the provided context.
@@ -153,8 +155,12 @@ class ChatSession:
             temperature=temperature,
             disable_thinking=disable_thinking,
         ) as client:
+            reasoning_off = disable_thinking and self.model_name in REASONING_OFF_MODELS
             with detect_rejected_key(self.model_source):
-                chat_resp, token = await client.complete_chat(pending)
+                if reasoning_off and isinstance(client, (OpenAIClient, GrokClient)):
+                    chat_resp, token = await client.complete_chat(pending, extra_params={"reasoning_effort": "none"})
+                else:
+                    chat_resp, token = await client.complete_chat(pending)
         content = chat_resp["content"]
         if content is None:
             raise ValueError(

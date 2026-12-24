@@ -13,7 +13,7 @@ from rich.progress import track
 
 from polarsen.common.models import gemini, mistral
 from polarsen.common.models.utils import parse_json_response
-from polarsen.common.utils import AISource, get_source_from_model, open_llm_client
+from polarsen.common.utils import REASONING_OFF_MODELS, AISource, get_source_from_model, open_llm_client
 from polarsen.db import GroupMethod, MessageGroup, MessageGroupChat, Requests, UsageToken, get_unique_identifier
 from polarsen.logs import logs
 
@@ -26,6 +26,7 @@ __all__ = (
     "MessageLite",
     "ParamsV2",
     "SEGMENTATION_MODEL",
+    "SEGMENTATION_MODELS",
     "apply_conversation_segmentation",
     "get_messages_by_dates",
 )
@@ -34,7 +35,15 @@ GROUPING_V2 = GroupMethod(name="v2", internal_code="v2")
 
 BASE_TEMP = 0
 
-SEGMENTATION_MODEL = "gemini-2.5-flash-preview-05-20"
+# One small model per provider, in the order the worker falls back through an owner's keys
+SEGMENTATION_MODELS: dict[AISource, str] = {
+    "gemini": "gemini-3.5-flash-lite",
+    "mistral": "mistral-small-latest",
+    "openai": "gpt-6-luna",
+    "grok": "grok-4.3",
+}
+SEGMENTATION_MODEL = SEGMENTATION_MODELS["gemini"]
+_MESSAGES_LANG = "the main language of the messages"
 
 
 class MessageLite(TypedDict):
@@ -108,7 +117,7 @@ Expected output:
 async def _fetch_segmentation(
     messages: list[dict],
     users: dict,
-    lang: str,
+    lang: str | None,
     *,
     model_name: str | None = None,
     agent_id: str | None = None,
@@ -119,7 +128,7 @@ async def _fetch_segmentation(
     timeout: float = 60,
 ) -> tuple[str, UsageToken, dict]:
     """Fetch conversation segmentation JSON from the configured LLM provider via padwan-ai."""
-    system_prompt = _PROMPT.format(lang=lang, nb_min_messages=NB_MIN_MESSAGES)
+    system_prompt = _PROMPT.format(lang=lang or _MESSAGES_LANG, nb_min_messages=NB_MIN_MESSAGES)
     msg_text = "[MESSAGES]" + json.dumps(messages) + "[/MESSAGES]"
     users_text = "[USERS]" + json.dumps(users) + "[/USERS]"
     chat_messages: list[ChatMessage] = [
@@ -165,6 +174,8 @@ async def _fetch_segmentation(
                 if seed is not None
                 else None
             )
+            if disable_thinking and model_name in REASONING_OFF_MODELS:
+                extra_params = {**(extra_params or {}), "reasoning_effort": "none"}
             chat_resp, token = await client.complete_chat(chat_messages, extra_params=extra_params)
         else:
             chat_resp, token = await client.complete_chat(chat_messages)
@@ -174,7 +185,7 @@ async def _fetch_segmentation(
         payload: dict[str, object] = {
             "model": model_name,
             "messages": chat_messages,
-            "temperature": temperature,
+            "temperature": client.temperature,
             **(extra_params or {}),
         }
         return content, token, payload
@@ -189,7 +200,7 @@ class ConversationSegResult(TypedDict):
 async def apply_conversation_segmentation(
     messages: Iterable[MessageLite],
     source: AISource,
-    lang: str,
+    lang: str | None,
     user_id: int,
     model_name: str | None = None,
     agent_name: str | None = None,
@@ -288,12 +299,12 @@ async def run_group_messages(
     user_id: int,
     show_progress: bool = False,
     force: bool = False,
-    lang: str = "french",
+    lang: str | None = None,
     api_key: str | None = None,
     timeout: float = 60,
     **params: Unpack[ParamsV2],
 ):
-    """Group messages into discussions and summarize each discussion in `lang`."""
+    """Group messages into discussions, summarized in `lang` or else in the messages' main language."""
     model_name = params.get("model_name")
     agent_name = params.get("agent_name")
     source = get_source_from_model(model_name=model_name, agent_name=agent_name)

@@ -358,7 +358,7 @@ def test_v1_keys_and_ask_isolation(client, v1_env, monkeypatch):
     assert client.get("/v1/keys", headers=full_hdr).json()["keys"]["openai"] is False
     assert (
         client.post(
-            f"/v1/chats/{chat_a_id}/ask", json={"question": "hi", "model": "gpt-4.1"}, headers=full_hdr
+            f"/v1/chats/{chat_a_id}/ask", json={"question": "hi", "model": "gpt-6-luna"}, headers=full_hdr
         ).status_code
         == HTTPStatus.BAD_REQUEST
     )
@@ -368,7 +368,7 @@ def test_v1_keys_and_ask_isolation(client, v1_env, monkeypatch):
     keys_body = client.get("/v1/keys", headers=full_hdr).json()
     assert keys_body["keys"]["openai"] is True and "sk-v1-secret" not in json.dumps(keys_body)
 
-    no_rag = client.post(f"/v1/chats/{chat_a_id}/ask", json={"question": "hi", "model": "gpt-4.1"}, headers=full_hdr)
+    no_rag = client.post(f"/v1/chats/{chat_a_id}/ask", json={"question": "hi", "model": "gpt-6-luna"}, headers=full_hdr)
     assert no_rag.status_code == HTTPStatus.BAD_REQUEST and no_rag.json()["error_code"] == "missing_api_key"
 
     monkeypatch.setattr(env, "MISTRAL_API_KEY", "sk-mistral-server")
@@ -382,11 +382,13 @@ def test_v1_keys_and_ask_isolation(client, v1_env, monkeypatch):
 
     monkeypatch.setattr("polarsen.api.v1.ChatSession.get_session", lambda **_kwargs: _FakeSession())
     denied_ask = client.post(
-        f"/v1/chats/{v1_env['chat_b']['id']}/ask", json={"question": "hi", "model": "gpt-4.1"}, headers=scoped_hdr
+        f"/v1/chats/{v1_env['chat_b']['id']}/ask", json={"question": "hi", "model": "gpt-6-luna"}, headers=scoped_hdr
     )
     assert denied_ask.status_code == HTTPStatus.NOT_FOUND and rag_calls == 0
 
-    ask_resp = client.post(f"/v1/chats/{chat_a_id}/ask", json={"question": "hi", "model": "gpt-4.1"}, headers=full_hdr)
+    ask_resp = client.post(
+        f"/v1/chats/{chat_a_id}/ask", json={"question": "hi", "model": "gpt-6-luna"}, headers=full_hdr
+    )
     assert ask_resp.status_code == HTTPStatus.OK and ask_resp.json()["response"] == "v1 answer" and rag_calls == 1
     assert client.delete("/v1/keys/openai", headers=full_hdr).status_code == HTTPStatus.OK
 

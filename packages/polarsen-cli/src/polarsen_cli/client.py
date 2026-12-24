@@ -25,7 +25,10 @@ from polarsen_cli.models import (
     UserInfo,
 )
 
-__all__ = ("PolarsenAPIError", "PolarsenClient")
+__all__ = ("DEFAULT_ASK_MODEL", "PolarsenAPIError", "PolarsenClient")
+
+# Mirrors polarsen.common.chat.DEFAULT_ASK_MODEL, which this package cannot import
+DEFAULT_ASK_MODEL = "gpt-6-luna"
 
 _DEFAULT_TIMEOUT = 60.0
 
@@ -209,7 +212,7 @@ class PolarsenClient:
             body["chat_id"] = chat_id
         return self._decode(self._raw_request("POST", "/v1/search", json_body=body), SearchResponse)
 
-    def ask(self, chat_id: int, question: str, *, model: str = "gpt-4.1", limit: int = 5) -> AskResponse:
+    def ask(self, chat_id: int, question: str, *, model: str = DEFAULT_ASK_MODEL, limit: int = 5) -> AskResponse:
         resp = self._raw_request(
             "POST",
             f"/v1/chats/{chat_id}/ask",
