@@ -283,8 +283,8 @@ def test_poll_offset_isolation_and_cancelled_poll_shutdown_ack():
                     document=TgDocument(file_id="f2", file_name="notes.txt", mime_type="text/plain"),
                 ),
             ),
-            None,
-            id="non-json-document-ignored",
+            "upload",
+            id="other-document-gets-an-answer",
         ),
         pytest.param(
             TgUpdate(update_id=10, message=TgMessage(message_id=1, chat=TgChat(id=-100), date=1, text="hello")),
@@ -364,7 +364,7 @@ def test_callback_guards_and_rate_limit_error_handler(monkeypatch):
             "last_name": None,
             "api_keys": {},
             "meta": {"selected_chat_id": 999},
-            "chats": [{"id": 10, "name": "Mine", "cutoff_date": "2026-01-01"}],
+            "chats": [{"id": 10, "name": "Mine", "cutoff_date": "2026-01-01", "state": "ready"}],
             "uploads": [],
         }
 

@@ -1,4 +1,5 @@
 import asyncio
+import datetime as dt
 import re
 import textwrap
 from enum import Enum
@@ -7,7 +8,7 @@ from typing import TypeGuard
 from niquests import AsyncSession
 
 from polarsen.logs import logs
-from .data import MissingApiKeyError, User, UserState, ask_question, give_feedback, upload_chat
+from .data import DuplicateUploadError, MissingApiKeyError, User, UserState, ask_question, give_feedback, upload_chat
 from .env import API_URI, api_headers
 from .html import escape_html, sanitize_html, split_html, tg_len
 from .intl import TranslateFn, i18n
@@ -26,10 +27,14 @@ from .utils import HandlerFn, handle_errors
 _COMMAND_RE = re.compile(r"^/([A-Za-z0-9_]{1,32})(?:@([A-Za-z0-9_]+))?(?:\s|$)")
 _VALID_FEEDBACKS = frozenset({"ok", "ko", "do_not_know"})
 _MENU_BUTTONS = ("list_chats_btn", "select_chats_btn", "ask_question_btn", "select_ai_btn")
+_JSON_MIME_TYPE = "application/json"
 # Telegram rejects longer messages; the margin leaves room for the truncation notice
 _MESSAGE_LIMIT = 4096
 _CONTEXT_PART_LIMIT = _MESSAGE_LIMIT - 100
 _MAX_PARTS_PER_RESULT = 3
+# Telegram does not let bots download larger files
+_MAX_UPLOAD_BYTES = 20 * 1024 * 1024
+_FAILED_UPLOAD_SHOWN = dt.timedelta(days=7)
 
 
 @handle_errors
@@ -148,45 +153,49 @@ async def handle_message(client: TelegramClient, update: TgUpdate) -> None:
 
 @handle_errors
 async def handle_file_upload(client: TelegramClient, update: TgUpdate) -> None:
-    """Handle JSON chat export uploads."""
+    """Handle chat export uploads, whether or not /add_chat was used first."""
     if not update.effective_user or not update.message:
         return
 
     message = update.message
+    document = message.document
+    if document is None:
+        return
     user = await User.load_user(update.effective_user)
-    if user.state == UserState.AWAITING_CHAT_UPLOAD:
-        if user.id is None:
-            raise ValueError("User ID is not set. Please load the user from the database.")
-        document = message.document
-        if not document:
-            await client.reply(message, user.t("upload_chat_error"))
-            return
-        logs.info(f"User {user.id} is uploading chat {document.file_name}")
-        if document.file_name is None:
-            raise ValueError("Document file name is None")
-        if document.mime_type is None:
-            raise ValueError("Document mime type is None")
+    if user.id is None:
+        raise ValueError("User ID is not set. Please load the user from the database.")
+    file_name = document.file_name or ""
+    if document.mime_type != _JSON_MIME_TYPE and not file_name.lower().endswith(".json"):
+        await client.reply(message, user.t("upload_not_json"))
+        return
+    if document.file_size is not None and document.file_size > _MAX_UPLOAD_BYTES:
+        await client.reply(message, user.t("upload_too_big"))
+        return
+    logs.info(f"User {user.id} is uploading a chat")
 
-        try:
-            file = await client.get_file(document.file_id)
-        except TelegramBadRequest as e:
-            logs.debug(f"Failed to get file for document {document.file_name}: {e}")
-            await client.reply(
-                message,
-                user.t("upload_chat_error") + user.t("error_detail").format(detail=e.message),
-            )
-            return
-        if not file.file_path:
-            await client.reply(message, user.t("upload_chat_error"))
-            return
-        url = client.file_url(file.file_path)
-        await upload_chat(url, filename=document.file_name, mime_type=document.mime_type, user_id=user.id)
+    try:
+        file = await client.get_file(document.file_id)
+    except TelegramBadRequest as e:
+        logs.debug(f"Failed to get an uploaded file: {e}")
+        await client.reply(
+            message,
+            f"{user.t('upload_chat_error')} {user.t('error_detail').format(detail=e.message)}",
+        )
+        return
+    if not file.file_path:
+        await client.reply(message, user.t("upload_chat_error"))
+        return
+    url = client.file_url(file.file_path)
+    try:
+        await upload_chat(url, filename=file_name or "result.json", mime_type=_JSON_MIME_TYPE, user_id=user.id)
+    except DuplicateUploadError:
+        await client.reply(message, user.t("upload_duplicate"))
+        return
 
-        user.state = UserState.NORMAL
-        confirmation = user.t("chat_uploaded")
-        if not any(user.api_keys.values()):
-            confirmation += "\n\n" + user.t("upload_needs_ai_key")
-        await client.reply(message, confirmation)
+    confirmation = user.t("chat_uploaded")
+    if not any(user.api_keys.values()):
+        confirmation += "\n\n" + user.t("upload_needs_ai_key")
+    await client.reply(message, confirmation)
 
 
 @handle_errors
@@ -242,8 +251,6 @@ async def upload_chat_handler(client: TelegramClient, update: TgUpdate) -> None:
     if not update.effective_user or not update.message:
         return
     user = await User.load_user(update.effective_user)
-    user.state = UserState.AWAITING_CHAT_UPLOAD
-    await user.save()
     markup = inline_keyboard([[(user.t("cancel_btn"), CallbackPrefix.cancel.value)]])
     await client.reply(update.message, user.t("upload_chat"), reply_markup=markup)
 
@@ -345,17 +352,20 @@ def _is_accessible_message(message: TgMessage | None) -> TypeGuard[TgMessage]:
     return message is not None and message.is_accessible
 
 
-def fmt_chats(chats: list[Chat], uploads: list[ChatUpload], t: TranslateFn) -> str | None:
+def fmt_chats(chats: list[Chat], uploads: list[ChatUpload], t: TranslateFn, *, has_ai_key: bool = True) -> str | None:
     html = ""
     for chat in chats:
+        # Indexing only starts once the owner has a key
+        state = "needs_ai_key" if chat["state"] == "indexing" and not has_ai_key else chat["state"]
         html += textwrap.dedent(
             """
-        - {id} <i>{name}</i> ({last_message}: {cutoff_date})
+        - {id} <i>{name}</i> ({last_message}: {cutoff_date}): {state}
         """.format(
                 id=chat["id"],
                 name=escape_html(chat["name"]),
                 last_message=t("last_message"),
                 cutoff_date=escape_html(chat["cutoff_date"]),
+                state=t(f"chat_{state}"),
             )
         )
     msg, upload_msg = None, None
@@ -364,16 +374,18 @@ def fmt_chats(chats: list[Chat], uploads: list[ChatUpload], t: TranslateFn) -> s
 
     html = ""
     for upload in uploads:
-        if upload["processed_at"] is not None:
+        age = dt.datetime.now(dt.UTC) - dt.datetime.fromisoformat(upload["created_at"])
+        if upload["status"] == "processed" or (upload["status"] == "failed" and age > _FAILED_UPLOAD_SHOWN):
             continue
         html += textwrap.dedent(
             """
-        - {file_id} <i>{filename}</i> ({chat_type}, {created_at})
+        - {file_id} <i>{filename}</i> ({chat_type}, {created_at}): {status}
         """.format(
                 created_at=escape_html(upload["created_at"].split("T")[0]),
                 chat_type=escape_html(upload["chat_type"]),
                 file_id=escape_html(upload["file_id"]),
                 filename=escape_html(upload["filename"]),
+                status=t(f"upload_{upload['status']}"),
             )
         )
     if html:
@@ -437,7 +449,7 @@ class CallbackPrefix(Enum):
 
 
 async def _reply_chat_list(client: TelegramClient, message: TgMessage, user: User) -> None:
-    html = fmt_chats(chats=user.chats, uploads=user.uploads, t=user.t)
+    html = fmt_chats(chats=user.chats, uploads=user.uploads, t=user.t, has_ai_key=any(user.api_keys.values()))
     if html is None:
         await client.reply(message, user.t("no_chats"))
         return
@@ -561,7 +573,7 @@ async def _dispatch(client: TelegramClient, update: TgUpdate, *, bot_username: s
         if cmd in _COMMAND_HANDLERS:
             await refuse_group_handler(client, update)
         return
-    if msg.document is not None and msg.document.mime_type == "application/json":
+    if msg.document is not None:
         await handle_file_upload(client, update)
         return
     if msg.text is not None:

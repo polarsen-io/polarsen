@@ -1,3 +1,4 @@
+import json
 import re
 from http import HTTPStatus
 from typing import LiteralString, cast
@@ -6,12 +7,20 @@ from cryptography.fernet import Fernet
 import pytest
 from tracktolib.pg_sync import fetch_all, fetch_one, insert_many
 
+from polarsen import env
 from polarsen.cli.db import rotate_user_api_keys
 from polarsen.db.crypto import ENC_PREFIX, decrypt_secret, encrypt_secret, is_encrypted
 from polarsen.pg import get_conn
 from tests.api.conftest import USERS
 from tests.conftest import PG_URL
-from tests.data.db import gen_chat_upload, gen_user, load_chat_types
+from tests.data.db import (
+    gen_chat,
+    gen_chat_upload,
+    gen_message_group,
+    gen_message_group_method,
+    gen_user,
+    load_chat_types,
+)
 from tests.utils import generate_large_file
 
 FILE_1MB = generate_large_file(1 * 1024 * 1024)
@@ -169,17 +178,19 @@ class TestUsers:
         assert decrypt_secret(enc_row["api_keys"]["gemini"]) == "sk-old"
 
     @pytest.mark.parametrize(
-        "with_upload",
+        "error_count,status",
         [
-            pytest.param(False, id="without-uploads"),
-            pytest.param(True, id="with-uploads"),
+            pytest.param(None, None, id="without-uploads"),
+            pytest.param(0, "pending", id="pending-upload"),
+            pytest.param(env.MAX_INGESTION_RETRIES, "failed", id="failed-upload"),
         ],
     )
-    def test_upsert_existing_user_returns_uploads(self, client, engine, with_upload):
+    def test_upsert_existing_user_returns_uploads(self, client, engine, error_count: int | None, status: str | None):
         user = gen_user(telegram_id="123456789")
+        chat_type_id = load_chat_types(engine, as_dict=True)["telegram"]["id"]
         uploads = (
-            [gen_chat_upload(user_id=user["id"], chat_type_id=load_chat_types(engine, as_dict=True)["telegram"]["id"])]
-            if with_upload
+            [{**gen_chat_upload(user_id=user["id"], chat_type_id=chat_type_id), "error_count": error_count}]
+            if error_count is not None
             else []
         )
         with engine.cursor() as cur:
@@ -200,6 +211,7 @@ class TestUsers:
                 "filename": u["filename"],
                 "file_path": u["file_path"],
                 "processed_at": None,
+                "status": status,
             }
             for u in uploads
         ]
@@ -240,6 +252,44 @@ class TestUsers:
             body = resp.json()
             expected_id = users[query_key]["id"] if query_key in users else None
             assert (body["id"] if body else None) == expected_id
+
+    @pytest.mark.parametrize(
+        "status,embeddings,expected",
+        [
+            pytest.param(None, [], "indexing", id="not-grouped"),
+            pytest.param("done", ["done", None], "indexing", id="embeddings-pending"),
+            pytest.param("done", ["done", "failed"], "ready", id="one-failed-embedding-does-not-block"),
+            pytest.param("done", ["failed"], "failed", id="nothing-searchable"),
+            pytest.param("failed", ["done"], "failed", id="grouping-failed"),
+        ],
+    )
+    def test_user_chat_state(self, client, engine, status: str | None, embeddings: list[str | None], expected: str):
+        """`embeddings` holds the embedding status of each discussion."""
+        user = gen_user(telegram_id="user-state")
+        chat = gen_chat(created_by=user["id"], meta={"status": status})
+        method = gen_message_group_method(name="v2", internal_code="v2")
+        groups = [
+            gen_message_group(chat_id=chat["id"], group_method_id=method["id"], meta={"embeddings_status": e})
+            for e in embeddings
+        ]
+        embedding = json.dumps([1.0] + [0.0] * 1023)
+        embedded = [
+            {"group_id": g["id"], "embedding": embedding}
+            for g, e in zip(groups, embeddings, strict=True)
+            if e == "done"
+        ]
+        with engine.cursor() as cur:
+            insert_many(cur, "general.users", [user])
+            insert_many(cur, "general.chats", [chat])
+            insert_many(cur, "ai.message_group_methods", [method])
+            if groups:
+                insert_many(cur, "ai.message_groups", groups)
+            if embedded:
+                insert_many(cur, "ai.mistral_group_embeddings", embedded)
+        engine.commit()
+
+        (listed,) = client.get("/users", params={"telegram_id": user["telegram_id"]}).json()["chats"]
+        assert listed["state"] == expected
 
     def test_api_key_endpoints_and_bot_flush_preserve_keys(self, client, engine):
         """Dedicated key endpoints mutate atomically and bot bulk flushes without api_keys never overwrite them."""

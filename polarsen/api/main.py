@@ -331,6 +331,7 @@ async def _upload_chat(
         created_at=chat_upload.created_at,
         file_path=file_path,
         processed_at=chat_upload.processed_at,
+        status="pending",
     )
 
 

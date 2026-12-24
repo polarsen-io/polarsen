@@ -1,16 +1,29 @@
 [fr]
-start_message = "Bienvenue dans le bot Polarsen !\n\nPour commencer, utilisez la commande /start."
+start_message = """\
+Bienvenue ! Polarsen retrouve ce qui s'est dit dans vos groupes Telegram : posez une question, il répond et montre les messages d'origine.
+
+1. Envoyez l'historique d'un groupe. /add_chat explique comment l'obtenir.
+2. Ajoutez une clé IA avec /select_ai.
+3. Quand /list_chats indique que le groupe est prêt, choisissez-le avec /select_chats et posez votre question.
+
+Le texte de vos messages est envoyé à Mistral et à votre fournisseur d'IA. En savoir plus : polarsen.io/privacy"""
 stop_message = "Merci d'avoir utilisé le bot Polarsen !"
-help_message = "Pour obtenir de l'aide, utilisez la commande /help."
+help_message = """\
+/add_chat : envoyer l'historique d'un groupe
+/list_chats : voir vos groupes et leur état
+/select_chats : choisir le groupe à interroger
+/select_ai : choisir l'IA et ajouter sa clé
+
+Ensuite, écrivez simplement votre question ici. Un problème ? hello@polarsen.io"""
 lang_changed = "Langue changée avec succès en {lang}."
 list_chats_btn = "Voir les groupes"
 select_chats_btn = "Sélectionner un groupe"
 list_chats_resp = """
-<b>Liste des groupes disponibles:</b>
+<b>Vos groupes :</b>
 {chats}
 """
 list_uploads_resp = """
-<b>Groupes en cours de traitement:</b>
+<b>Fichiers envoyés :</b>
 {uploads}
 """
 no_chats = "Aucun groupe disponible. Ajoutez d'abord un groupe en utilisant /add_chat."
@@ -33,9 +46,23 @@ feedback_ko_btn = "Résultat incorrect"
 feedback_do_not_know_btn = "Je ne sais pas"
 feedback_received = "Merci pour votre retour !"
 show_question_context_btn = "Afficher le contexte de la question"
-upload_chat = "Envoyer le chat (taille max 20 Mo)"
+upload_chat = """\
+Envoyez ici l'export de votre groupe. Pour le créer, sur un ordinateur :
+
+1. Installez Telegram Desktop (desktop.telegram.org) et ouvrez le groupe.
+2. Menu ⋮ en haut à droite, puis « Export chat history ».
+3. Décochez les photos et les autres médias.
+4. Choisissez le format « Machine-readable JSON », puis exportez.
+5. Envoyez ici le fichier result.json.
+
+Mettez tout l'historique dans un seul fichier de 20 Mo maximum."""
+upload_not_json = "Ce fichier n'est pas un export JSON. Refaites l'export en choisissant le format « Machine-readable JSON ». /add_chat explique comment faire."
+upload_duplicate = "Vous avez déjà envoyé ce fichier. /list_chats indique où il en est."
+upload_too_big = "Ce fichier dépasse 20 Mo, la limite de Telegram pour les bots. Décochez les photos et les autres médias, ou choisissez une période plus courte."
 upload_chat_error = "Veuillez envoyer un fichier de chat valide."
-chat_uploaded = "Historique du chat envoyé avec succès."
+chat_uploaded = """\
+Historique reçu. Son traitement peut prendre de quelques minutes à plusieurs heures.
+/list_chats indique quand le groupe est prêt."""
 upload_needs_ai_key = "Ce groupe ne sera indexé qu'après l'ajout d'une clé IA : utilisez /select_ai, choisissez un fournisseur puis un modèle, et envoyez votre clé. La clé d'un seul fournisseur suffit."
 context_results = "<b>Sources de la réponse :</b>"
 context_truncated = "… {count} autres messages non affichés"
@@ -45,22 +72,41 @@ private_only = "Écrivez-moi en privé : je ne réponds pas dans les groupes, po
 error_occurred = "Une erreur est survenue. Veuillez réessayer plus tard."
 error_detail = "Détails de l'erreur : {detail}"
 status_processed = "Traité"
+chat_ready = "prêt"
+chat_indexing = "indexation en cours"
+chat_failed = "échec de l'indexation, écrivez à hello@polarsen.io"
+chat_needs_ai_key = "en attente de votre clé IA (/select_ai)"
+upload_pending = "en cours de lecture"
+upload_failed = "fichier illisible, refaites l'export (/add_chat)"
 status_processing = "En cours de traitement"
 
 [en]
-start_message = "Welcome to the Polarsen bot!\n\nTo get started, use the /start command."
+start_message = """\
+Welcome! Polarsen finds what was said in your Telegram groups: ask a question, and it answers and shows the original messages.
+
+1. Send a group's history. /add_chat explains how to get it.
+2. Add an AI key with /select_ai.
+3. When /list_chats says the group is ready, pick it with /select_chats and ask your question.
+
+The text of your messages is sent to Mistral and to your AI provider. Learn more: polarsen.io/privacy"""
 stop_message = "Thanks for using Polarsen bot!"
-help_message = "To get help, use the /help command."
+help_message = """\
+/add_chat: send a group's history
+/list_chats: see your groups and their state
+/select_chats: pick the group to ask about
+/select_ai: pick the AI and add its key
+
+Then write your question here. A problem? hello@polarsen.io"""
 lang_changed = "Language successfully changed to {lang}."
 list_chats_btn = "View groups"
 select_chats_btn = "Select a group"
 no_chats = "No groups available. Please add a group first using /add_chat."
 list_chats_resp = """
-<b>Available groups:</b>
+<b>Your groups:</b>
 {chats}
 """
 list_uploads_resp = """
-<b>Groups being processed:</b>
+<b>Files sent:</b>
 {uploads}
 """
 last_message = "last message"
@@ -82,9 +128,23 @@ feedback_ko_btn = "Incorrect result"
 feedback_do_not_know_btn = "I don't know"
 feedback_received = "Thank you for your feedback!"
 show_question_context_btn = "Show question context"
-upload_chat = "Upload chat history (max size 20MB)"
+upload_chat = """\
+Send your group's export here. To create it, on a computer:
+
+1. Install Telegram Desktop (desktop.telegram.org) and open the group.
+2. Open the ⋮ menu at the top right, then "Export chat history".
+3. Untick photos and other media.
+4. Choose the "Machine-readable JSON" format, then export.
+5. Send the result.json file here.
+
+Put the whole history in one file of 20 MB at most."""
+upload_not_json = "This file is not a JSON export. Export again and choose the \"Machine-readable JSON\" format. /add_chat explains how."
+upload_duplicate = "You already sent this file. /list_chats says where it stands."
+upload_too_big = "This file is over 20 MB, Telegram's limit for bots. Untick photos and other media, or choose a shorter period."
 upload_chat_error = "Please upload a valid chat file."
-chat_uploaded = "Chat history uploaded successfully."
+chat_uploaded = """\
+History received. Processing it can take from a few minutes to several hours.
+/list_chats says when the group is ready."""
 upload_needs_ai_key = "This chat will only be indexed once you add an AI key: use /select_ai, choose a provider and a model, then send your key. A key from any one provider is enough."
 context_results = "<b>Context results:</b>"
 context_truncated = "… {count} more messages not shown"
@@ -94,4 +154,10 @@ private_only = "Write to me in private: I don't answer in groups, so your conver
 error_occurred = "An error occurred. Please try again later."
 error_detail = "Error details: {detail}"
 status_processed = "Processed"
+chat_ready = "ready"
+chat_indexing = "being indexed"
+chat_failed = "indexing failed, write to hello@polarsen.io"
+chat_needs_ai_key = "waiting for your AI key (/select_ai)"
+upload_pending = "being read"
+upload_failed = "unreadable file, export it again (/add_chat)"
 status_processing = "Processing"

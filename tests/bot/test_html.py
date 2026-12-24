@@ -1,3 +1,4 @@
+import datetime as dt
 import re
 
 import pytest
@@ -53,17 +54,41 @@ def test_split_html_long_answer():
     assert re.sub(r"<[^>]+>", "", "".join(parts)) == re.sub(r"<[^>]+>", "", text)
 
 
+@pytest.mark.parametrize(
+    "has_ai_key,upload_age,shown,hidden",
+    [
+        pytest.param(True, dt.timedelta(days=1), ("chat_indexing", "upload_failed"), (), id="recent-failure"),
+        pytest.param(True, dt.timedelta(days=8), ("chat_indexing",), ("upload_failed",), id="old-failure-hidden"),
+        pytest.param(False, dt.timedelta(days=8), ("chat_needs_ai_key",), ("chat_indexing",), id="waiting-for-a-key"),
+    ],
+)
+def test_fmt_chats_states(has_ai_key: bool, upload_age: dt.timedelta, shown: tuple[str, ...], hidden: tuple[str, ...]):
+    chat: Chat = {"id": 1, "name": "Family", "cutoff_date": "2026-01-01", "state": "indexing"}
+    upload: ChatUpload = {
+        "file_id": 1,
+        "filename": "result.json",
+        "file_path": "1/file.json",
+        "created_at": (dt.datetime.now(dt.UTC) - upload_age).isoformat(),
+        "chat_type": "telegram",
+        "processed_at": None,
+        "status": "failed",
+    }
+    msg = fmt_chats(chats=[chat], uploads=[upload], t=_t, has_ai_key=has_ai_key) or ""
+    assert all(label in msg for label in shown) and not any(label in msg for label in hidden)
+
+
 def test_bot_formatters_escape_html():
     assert escape_html("<b>x</b>") == "&lt;b&gt;x&lt;/b&gt;"
-    chats: list[Chat] = [{"id": 1, "name": "<script>x</script><i>", "cutoff_date": "2026-01-01"}]
+    chats: list[Chat] = [{"id": 1, "name": "<script>x</script><i>", "cutoff_date": "2026-01-01", "state": "ready"}]
     uploads: list[ChatUpload] = [
         {
             "file_id": 1,
             "filename": "<img src=x>.json",
             "file_path": "1/file.json",
-            "created_at": "2026-01-01T00:00:00",
+            "created_at": "2026-01-01T00:00:00Z",
             "chat_type": "telegram",
             "processed_at": None,
+            "status": "pending",
         }
     ]
     msg = fmt_chats(chats=chats, uploads=uploads, t=_t)
