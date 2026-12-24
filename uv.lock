@@ -1176,7 +1176,7 @@ wheels = [
 
 [[package]]
 name = "polarsen"
-version = "0.1.1rc73"
+version = "0.1.1rc74"
 source = { virtual = "." }
 
 [package.dev-dependencies]
