@@ -10,6 +10,7 @@ from collections.abc import Callable, Generator
 
 _cur_dir = Path(os.path.dirname(__file__))
 LANG_FILE = _cur_dir / "lang.toml"
+DEFAULT_LANG = "en"
 
 TranslateFn = Callable[[str, *tuple[object, ...]], str]
 
@@ -26,13 +27,8 @@ class I18n:
         return cls(tomllib.loads(LANG_FILE.read_text()))
 
     def get(self, lang: str, key: str, *args, **kwargs) -> str:
-        """
-        Get the translation for the given key.
-        If the key does not exist, it returns the key itself.
-        """
-        _translations = self._lang_data.get(lang)
-        if _translations is None:
-            raise ValueError(f"Language {lang:!r} not found in translations.")
+        """Translate key into the base language of the Telegram code lang, or English when unknown."""
+        _translations = self._lang_data.get(lang.lower().split("-")[0]) or self._lang_data[DEFAULT_LANG]
 
         _translation = _translations.get(key) or ""
         if args or kwargs:

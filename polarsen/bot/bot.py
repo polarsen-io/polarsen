@@ -9,9 +9,9 @@ from niquests import AsyncSession
 from polarsen.logs import logs
 from .data import MissingApiKeyError, User, UserState, ask_question, give_feedback, upload_chat
 from .env import API_URI, api_headers
-from .html import escape_html, sanitize_html
+from .html import escape_html, sanitize_html, split_html, tg_len
 from .intl import TranslateFn
-from .models import Chat, ChatUpload, EmbeddingResult
+from .models import Chat, ChatUpload, SourcedEmbeddingResult
 from .telegram import (
     ReplyMarkup,
     TelegramBadRequest,
@@ -25,6 +25,11 @@ from .utils import HandlerFn, handle_errors
 
 _COMMAND_RE = re.compile(r"^/([A-Za-z0-9_]{1,32})(?:@([A-Za-z0-9_]+))?(?:\s|$)")
 _VALID_FEEDBACKS = frozenset({"ok", "ko", "do_not_know"})
+_MENU_BUTTONS = ("list_chats_btn", "select_chats_btn", "ask_question_btn", "select_ai_btn")
+# Telegram rejects longer messages; the margin leaves room for the truncation notice
+_MESSAGE_LIMIT = 4096
+_CONTEXT_PART_LIMIT = _MESSAGE_LIMIT - 100
+_MAX_PARTS_PER_RESULT = 3
 
 
 @handle_errors
@@ -66,23 +71,21 @@ async def handle_message(client: TelegramClient, update: TgUpdate) -> None:
     message = update.message
     msg = message.text
 
+    if user.state == UserState.AWAITING_API_KEY and msg in {user.t(key) for key in _MENU_BUTTONS}:
+        user.state = UserState.NORMAL
+
     if user.state == UserState.AWAITING_API_KEY:
-        if not msg or not msg.strip():
-            await client.reply(message, user.t("api_key_empty_error"))
+        api_key = (msg or "").strip()
+        if not api_key or len(api_key.split()) > 1:
+            await client.reply(message, user.t("api_key_invalid"))
             return
         logs.debug(f"User {user.id} is setting API key for {user.selected_model_source} ")
-        await user.save_api_key(user.selected_model_source, msg.strip())
+        await user.save_api_key(user.selected_model_source, api_key)
         user.state = UserState.NORMAL
         await client.reply(message, user.t("api_key_saved").format(source=user.selected_model_source.title()))
         return
     elif msg == user.t("list_chats_btn"):
-        if not user.chats and not user.uploads:
-            await client.reply(message, user.t("no_chats"))
-            return
-        html = fmt_chats(chats=user.chats, uploads=user.uploads, t=user.t)
-        if html is None:
-            return
-        await client.reply(message, html, parse_mode="HTML")
+        await _reply_chat_list(client, message, user)
     elif msg == user.t("select_chats_btn"):
         resp, keyboard = await _select_chat(user)
         await client.reply(message, resp, reply_markup=keyboard)
@@ -103,7 +106,7 @@ async def handle_message(client: TelegramClient, update: TgUpdate) -> None:
             return
         if user.id is None:
             raise ValueError("User ID is not set. Please load the user from the database.")
-        logs.debug(f"User {user.id} is asking question {msg}")
+        logs.debug(f"User {user.id} is asking a question")
         try:
             resp = await ask_question(
                 chat_id=user.selected_chat_id,
@@ -119,11 +122,14 @@ async def handle_message(client: TelegramClient, update: TgUpdate) -> None:
             return
         response = resp["response"]
         question_id = resp["question_id"]
-        user.set_last_question(question_id=question_id, results=resp["results"], response=response)
+        user.set_last_question(
+            question_id=question_id, chat_id=user.selected_chat_id, results=resp["results"], response=response
+        )
         feedback_prefix = f"{CallbackPrefix.feedback.value}{question_id}"
+        context_btn = (user.t("show_question_context_btn"), f"{CallbackPrefix.show_context.value}{question_id}")
         markup = inline_keyboard(
             [
-                [(user.t("show_question_context_btn"), CallbackPrefix.show_context.value)],
+                *([[context_btn]] if resp["results"] else []),
                 [
                     (user.t("feedback_ok_btn"), f"{feedback_prefix}-ok"),
                     (user.t("feedback_ko_btn"), f"{feedback_prefix}-ko"),
@@ -132,7 +138,10 @@ async def handle_message(client: TelegramClient, update: TgUpdate) -> None:
             ]
         )
 
-        await client.reply(message, sanitize_html(response), parse_mode="HTML", reply_markup=markup)
+        *parts, last_part = split_html(sanitize_html(response), _MESSAGE_LIMIT)
+        for part in parts:
+            await client.reply(message, part, parse_mode="HTML")
+        await client.reply(message, last_part, parse_mode="HTML", reply_markup=markup)
     else:
         await client.reply(message, user.t("unknown_command"))
 
@@ -174,7 +183,10 @@ async def handle_file_upload(client: TelegramClient, update: TgUpdate) -> None:
         await upload_chat(url, filename=document.file_name, mime_type=document.mime_type, user_id=user.id)
 
         user.state = UserState.NORMAL
-        await client.reply(message, user.t("chat_uploaded").format(chat_name=document.file_name))
+        confirmation = user.t("chat_uploaded")
+        if not any(user.api_keys.values()):
+            confirmation += "\n\n" + user.t("upload_needs_ai_key")
+        await client.reply(message, confirmation)
 
 
 @handle_errors
@@ -211,10 +223,7 @@ async def list_chats_handler(client: TelegramClient, update: TgUpdate) -> None:
     if not update.effective_user or not update.message:
         return
     user = await User.load_user(update.effective_user)
-    msg = fmt_chats(chats=user.chats, uploads=user.uploads, t=user.t)
-    if msg is None:
-        return
-    await client.reply(update.message, msg, parse_mode="HTML")
+    await _reply_chat_list(client, update.message, user)
 
 
 @handle_errors
@@ -254,11 +263,17 @@ async def handle_callback_queries(client: TelegramClient, update: TgUpdate) -> N
         if _is_accessible_message(query.message):
             await client.edit_message_text(query.message.chat.id, query.message.message_id, user.t("action_cancelled"))
         return
-    elif query.data == CallbackPrefix.show_context.value:
-        if _is_accessible_message(query.message) and user.last_question is not None:
-            await client.reply(query.message, _fmt_summaries(user.last_question["results"]), parse_mode="HTML")
+    elif query.data.startswith(CallbackPrefix.show_context.value):
+        question_id = query.data.removeprefix(CallbackPrefix.show_context.value)
+        if not _is_accessible_message(query.message):
+            logs.warning("Query message is not accessible, cannot show context.")
+        elif query.message.chat.id != user.telegram_id:
+            await client.reply(query.message, user.t("context_private_only"))
+        elif user.last_question is None or str(user.last_question["question_id"]) != question_id:
+            await client.reply(query.message, user.t("context_unavailable"))
         else:
-            logs.warning("Query message is not accessible or last question is None, cannot show context.")
+            for part in _fmt_context(user.last_question["results"], user.t):
+                await client.reply(query.message, part, parse_mode="HTML")
     elif query.data.startswith(CallbackPrefix.feedback.value):
         raw_feedback = query.data.removeprefix(CallbackPrefix.feedback.value)
         parts = raw_feedback.split("-", 1)
@@ -376,24 +391,42 @@ def fmt_chats(chats: list[Chat], uploads: list[ChatUpload], t: TranslateFn) -> s
     return _final_msg if _final_msg else None
 
 
-def _fmt_summaries(summaries: list[EmbeddingResult]) -> str:
-    if not summaries:
-        return ""
-    return "\n\n" + textwrap.dedent("""
-    <b>Context results:</b>
-    {}
-    """).format(
-        "\n".join(
-            [
-                "\n\n <b>{title}</b> ({day})\n{summary}".format(
-                    title=escape_html(s["title"]),
-                    day=escape_html(s["day"]),
-                    summary=escape_html(s["summary"]),
-                )
-                for s in summaries
-            ]
+def _clip(text: str, limit: int) -> str:
+    """Cut raw text to limit characters with a visible ellipsis, then escape it."""
+    return escape_html(text if len(text) <= limit else f"{text[:limit]}…")
+
+
+def _fmt_result(result: SourcedEmbeddingResult, t: TranslateFn) -> list[str]:
+    """Format one result and its original messages as Telegram-sized HTML parts."""
+    # Blocks are clipped to fit one part even fully escaped, and parts only break between blocks
+    blocks = [f"<b>{_clip(result['title'], 200)}</b> ({escape_html(result['day'])})", _clip(result["summary"], 700)]
+    blocks += [
+        "<i>{date}</i> <b>{sender}</b>\n{text}".format(
+            date=escape_html(msg["sent_at"][:16].replace("T", " ")),
+            sender=_clip(msg["user"] or t("unknown_sender"), 64),
+            text=_clip(msg["message"], 700),
         )
-    )
+        for msg in result["messages"]
+    ]
+    parts = [blocks[0]]
+    for index, block in enumerate(blocks[1:], start=1):
+        joined = f"{parts[-1]}\n\n{block}"
+        if tg_len(joined) <= _CONTEXT_PART_LIMIT:
+            parts[-1] = joined
+        elif len(parts) < _MAX_PARTS_PER_RESULT:
+            parts.append(block)
+        else:
+            parts[-1] += "\n\n" + t("context_truncated").format(count=len(blocks) - index)
+            break
+    return parts
+
+
+def _fmt_context(results: list[SourcedEmbeddingResult], t: TranslateFn) -> list[str]:
+    """Format the sources of an answer as HTML messages to send in order."""
+    parts = [part for result in results for part in _fmt_result(result, t)]
+    if parts:
+        parts[0] = f"{t('context_results')}\n\n{parts[0]}"
+    return parts
 
 
 class CallbackPrefix(Enum):
@@ -402,7 +435,15 @@ class CallbackPrefix(Enum):
     chat = "select-"
     feedback = "feedback-"
     cancel = "cancel"
-    show_context = "showcontext"
+    show_context = "showcontext-"
+
+
+async def _reply_chat_list(client: TelegramClient, message: TgMessage, user: User) -> None:
+    html = fmt_chats(chats=user.chats, uploads=user.uploads, t=user.t)
+    if html is None:
+        await client.reply(message, user.t("no_chats"))
+        return
+    await client.reply(message, html, parse_mode="HTML")
 
 
 async def _select_chat(user: User) -> tuple[str, ReplyMarkup]:
@@ -511,6 +552,8 @@ async def _dispatch(client: TelegramClient, update: TgUpdate, *, bot_username: s
         if is_command:
             handler = _COMMAND_HANDLERS.get(cmd) if cmd is not None else None
             if handler is not None:
+                if update.effective_user is not None:
+                    User.leave_key_prompt(update.effective_user.id)
                 await handler(client, update)
             return
         await handle_message(client, update)

@@ -30,7 +30,8 @@ class UserState(Enum):
 
 class LastQuestion(TypedDict):
     question_id: int
-    results: list[models.EmbeddingResult]
+    chat_id: int
+    results: list[models.SourcedEmbeddingResult]
     response: str
 
 
@@ -118,14 +119,15 @@ class User:
 
     @classmethod
     async def load_user(cls, tg_user: TgUser):
-        _cached_user = _USERS.get(tg_user.id)
-        if _cached_user:
-            return _cached_user
-
-        user = cls(telegram_id=tg_user.id)
-        await user.load()
+        """Return the cached user with fresh server data, keeping its in-memory state and selections."""
+        user = _USERS.get(tg_user.id)
+        if user is None:
+            user = cls(telegram_id=tg_user.id)
+            await user.load()
+            _USERS[tg_user.id] = user
+        else:
+            await user.refresh()
         user.lang_code = tg_user.language_code or "en"
-        _USERS[tg_user.id] = user
         return user
 
     async def load(self):
@@ -135,16 +137,31 @@ class User:
             await self.save()
             return
         meta = data.get("meta") or {}
+        self.selected_model = meta.get("selected_model")
+        self.selected_chat_id = meta.get("selected_chat_id")
+        self._apply(data)
+
+    async def refresh(self) -> None:
+        """Reload what the server owns: profile, keys, chats and uploads."""
+        data = await self.fetch_user(self.telegram_id)
+        if data is None:
+            self.chats, self.selected_chat_id, self.last_question = [], None, None
+            await self.save()
+            return
+        self._apply(data)
+
+    def _apply(self, data: models.User) -> None:
         self.id = data.get("id")
         self.first_name = data.get("first_name")
         self.last_name = data.get("last_name")
-        self.selected_model = meta.get("selected_model")
         self.api_keys = {k: v for k, v in (data.get("api_keys") or {}).items() if is_valid_source(k)}
         self.chats = data.get("chats", [])
         self.uploads = data.get("uploads", [])
-        selected_chat_id = meta.get("selected_chat_id")
-        valid_chat_ids = {chat["id"] for chat in self.chats}
-        self.selected_chat_id = selected_chat_id if selected_chat_id in valid_chat_ids else None
+        chat_ids = {chat["id"] for chat in self.chats}
+        if self.selected_chat_id not in chat_ids:
+            self.selected_chat_id = None
+        if self.last_question is not None and self.last_question["chat_id"] not in chat_ids:
+            self.last_question = None
 
     def t(self, key: str, *args, **kwargs) -> str:
         return i18n.get(self.lang_code, key, *args, **kwargs)
@@ -167,9 +184,18 @@ class User:
             resp = await session.post(f"{API_URI}/users", json=data, headers=api_headers())
         return _decode_response(resp, models.User)
 
-    def set_last_question(self, question_id: int, results: list[models.EmbeddingResult], response: str):
+    def set_last_question(
+        self, question_id: int, chat_id: int, results: list[models.SourcedEmbeddingResult], response: str
+    ):
         """Set the last question asked by the user."""
-        self.last_question = LastQuestion(question_id=question_id, results=results, response=response)
+        self.last_question = LastQuestion(question_id=question_id, chat_id=chat_id, results=results, response=response)
+
+    @staticmethod
+    def leave_key_prompt(telegram_id: int) -> None:
+        """Stop reading the next message of a cached user as an API key."""
+        user = _USERS.get(telegram_id)
+        if user is not None and user.state == UserState.AWAITING_API_KEY:
+            user.state = UserState.NORMAL
 
 
 _USERS: dict[int, User] = {}  # Cache for users loaded from the API
@@ -188,7 +214,7 @@ def _decode_response[T](resp: niquests.Response, response_type: type[T]) -> T:
     return msgspec.json.decode(_check_response(resp), type=response_type)
 
 
-async def ask_question(chat_id: int, question: str, model: str, user_id: int) -> models.AskQuestion:
+async def ask_question(chat_id: int, question: str, model: str, user_id: int) -> models.SourcedAskQuestion:
     """Ask a question; the API resolves the user's live encrypted BYOK key server-side."""
     params = {"question": question, "model": model, "user_id": str(user_id)}
     async with AsyncSession() as session:
@@ -200,7 +226,7 @@ async def ask_question(chat_id: int, question: str, model: str, user_id: int) ->
             body = None
         if isinstance(body, dict) and body.get("error_code") == "missing_api_key":
             raise MissingApiKeyError(str(body.get("reason") or "Missing API key"))
-    return _decode_response(resp, models.AskQuestion)
+    return _decode_response(resp, models.SourcedAskQuestion)
 
 
 async def give_feedback(question_id: int, feedback: str) -> models.Status:
