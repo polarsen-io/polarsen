@@ -1,5 +1,6 @@
 import os
 import time
+from dataclasses import dataclass
 
 import asyncpg
 from padmy.migration import migrate_down, migrate_setup, migrate_up, verify_migration_files
@@ -7,6 +8,8 @@ from piou import CommandGroup, Derived, Option, Password
 from tracktolib.pg import insert_many
 from tracktolib.utils import exec_cmd
 
+from polarsen.ai.conversations import v2
+from polarsen.db.chat import DbChat
 from polarsen.db.crypto import get_fernet, rotate_api_keys
 from polarsen.env import MIGRATIONS_DIR, SQL_DIR, get_pg_password
 from polarsen.logs import logs
@@ -150,3 +153,48 @@ async def _rotate_keys(pg_url=Derived(get_pg_url)):
         async with conn.transaction():
             count = await rotate_user_api_keys(conn)
     logs.info(f"Rotated API keys for {count} users")
+
+
+@dataclass
+class RequeueReport:
+    failed: list[int]
+    quarantined: list[int]
+    requeued: list[int]
+    without_key: list[int]
+
+
+async def requeue_failed_chats(conn: asyncpg.Connection, *, apply: bool, chat_id: int | None = None) -> RequeueReport:
+    """Report failed chats and requeue them if `apply`; otherwise `requeued` lists the candidates."""
+    rows = await DbChat.get_failed(conn, tuple(v2.SEGMENTATION_MODELS), chat_id=chat_id)
+    requeued = [r["id"] for r in rows if not r["quarantined"]]
+    if apply:
+        requeued = await DbChat.retry_failed(conn, chat_ids=requeued, only_failed=True)
+    return RequeueReport(
+        failed=[r["id"] for r in rows],
+        quarantined=[r["id"] for r in rows if r["quarantined"]],
+        requeued=requeued,
+        without_key=[r["id"] for r in rows if r["id"] in requeued and not r["has_key"]],
+    )
+
+
+def _fmt_ids(label: str, ids: list[int]) -> str:
+    return f"{label}: {len(ids)}" + (f" (chat ids: {', '.join(map(str, ids))})" if ids else "")
+
+
+@db_group.command("requeue-failed", help="Report failed chats; with --apply, requeue them for indexing")
+async def _requeue_failed(
+    pg_url=Derived(get_pg_url),
+    apply: bool = Option(False, "--apply", help="Requeue the chats (default: report only)"),
+    chat_id: int | None = Option(None, "--chat-id", help="Limit to one chat"),
+):
+    async with get_conn(pg_url) as conn:
+        async with conn.transaction(readonly=not apply):
+            report = await requeue_failed_chats(conn, apply=apply, chat_id=chat_id)
+    # print: the default log level hides info messages
+    print(_fmt_ids("Failed chats", report.failed))
+    print(_fmt_ids("Quarantined, left alone", report.quarantined))
+    print(_fmt_ids("Requeued" if apply else "Would requeue", report.requeued))
+    print(_fmt_ids("Of those, waiting for their owner to save an AI key", report.without_key))
+    print("A worker started with a fixed model only takes chats whose owner has a key for that provider.")
+    if not apply:
+        print("Nothing changed, pass --apply to requeue.")

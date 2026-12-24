@@ -1,4 +1,5 @@
 import datetime as dt
+from collections.abc import Sequence
 from dataclasses import dataclass, field, asdict
 
 import asyncpg
@@ -6,6 +7,7 @@ from rich.progress import track
 from tracktolib.pg import insert_many, PGConflictQuery, insert_returning
 
 from polarsen import env
+from polarsen.common.utils import AISource
 from polarsen.logs import logs
 from .utils import TableID
 
@@ -199,18 +201,53 @@ class DbChat(TableID):
         )
 
     @staticmethod
-    async def retry_failed(conn: asyncpg.Connection, created_by: int) -> None:
-        """Requeue an owner's failed or backed-off chats, renewing the retry budget of running ones too."""
-        await conn.execute(
+    async def get_failed(
+        conn: asyncpg.Connection, sources: Sequence[AISource], chat_id: int | None = None
+    ) -> list[asyncpg.Record]:
+        """Failed chats, quarantined included; `has_key` tells if the owner has a key for one of `sources`."""
+        return await conn.fetch(
+            """
+            SELECT c.id,
+                   c.quarantined,
+                   EXISTS (SELECT 1 FROM unnest($1::text[]) AS source
+                           WHERE NULLIF(BTRIM(u.api_keys ->> source), '') IS NOT NULL) AS has_key
+            FROM general.chats c
+                     JOIN general.users u ON u.id = c.created_by
+            WHERE c.meta ->> 'status' = 'failed'
+              AND ($2::bigint IS NULL OR c.id = $2)
+            ORDER BY c.id
+            """,
+            list(sources),
+            chat_id,
+        )
+
+    @staticmethod
+    async def retry_failed(
+        conn: asyncpg.Connection,
+        created_by: int | None = None,
+        *,
+        chat_ids: Sequence[int] | None = None,
+        only_failed: bool = False,
+    ) -> list[int]:
+        """Requeue an owner's or the given chats; unless `only_failed`, backed-off and running ones are renewed too."""
+        if created_by is None and chat_ids is None:
+            raise ValueError("retry_failed needs created_by or chat_ids")
+        records = await conn.fetch(
             """
             UPDATE general.chats
             SET meta = CASE WHEN meta ->> 'status' = 'processing' THEN meta ELSE meta - 'status' END
                            - 'attempts' - 'retry_after'
-            WHERE created_by = $1
-              AND meta ->> 'status' IN ('failed', 'error', 'processing')
+            WHERE ($1::bigint IS NULL OR created_by = $1)
+              AND ($2::bigint[] IS NULL OR id = ANY($2))
+              AND meta ->> 'status' = ANY($3::text[])
+              AND NOT quarantined
+            RETURNING id
             """,
             created_by,
+            None if chat_ids is None else list(chat_ids),
+            ["failed"] if only_failed else ["failed", "error", "processing"],
         )
+        return sorted(r["id"] for r in records)
 
     @staticmethod
     async def reset_processing(conn: asyncpg.Connection, chat_ids: list[int]) -> None:
