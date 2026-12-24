@@ -1,5 +1,4 @@
 import asyncio
-import json
 import os
 from pathlib import Path
 from typing import Final
@@ -31,7 +30,6 @@ async def ingest_export(
     file: Path = Option(..., help="Path to the exported chat file"),
     created_by: int = Option(..., "--user", help="User who uploaded the chat"),
     chat_source: str = Option(..., "--source", help="Chat source name", choices=list(CHAT_SOURCE_MAPPING)),
-    show_progress: bool = Option(False, "--progress", help="Show progress bar"),
     pg_url=Derived(get_pg_url),
 ):
     """
@@ -39,9 +37,10 @@ async def ingest_export(
     """
     match chat_source:
         case "telegram":
-            group = TelegramGroup.load(json.loads(file.read_text()), show_progress=show_progress)
+            group = TelegramGroup.load(file.read_bytes())
             async with get_conn(pg_url) as conn:
-                await group.save(conn=conn, created_by=created_by)
+                async with conn.transaction():
+                    await group.save(conn=conn, created_by=created_by)
         case _:
             raise ValueError(f"Unsupported chat source {chat_source!r}")
 
@@ -57,13 +56,12 @@ async def _process_uploads(
     async with get_conn(pg_url) as conn:
         async with niquests.AsyncSession() as session:
             with get_s3_client() as s3_client:
-                async with conn.transaction():
-                    await process_uploads(
-                        client=session,
-                        conn=conn,
-                        s3_client=s3_client,
-                        show_progress=show_progress,
-                    )
+                await process_uploads(
+                    client=session,
+                    conn=conn,
+                    s3_client=s3_client,
+                    show_progress=show_progress,
+                )
 
 
 DEFAULT_NB_WORKERS: Final[int] = int(os.getenv("NB_WORKERS", 10))

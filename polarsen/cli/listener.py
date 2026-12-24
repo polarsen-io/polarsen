@@ -49,15 +49,14 @@ async def process_chat_worker(
             try:
                 while True:
                     HEALTH_FILE.touch()
-                    async with conn.transaction():
-                        _chat_ids = await process_uploads(
-                            client=session,
-                            conn=conn,
-                            s3_client=s3_client,
-                            show_progress=False,
-                            limit=limit,
-                            logger=worker_log,
-                        )
+                    _chat_ids = await process_uploads(
+                        client=session,
+                        conn=conn,
+                        s3_client=s3_client,
+                        show_progress=False,
+                        limit=limit,
+                        logger=worker_log,
+                    )
                     if not _chat_ids:
                         await asyncio.sleep(sleep_no_data)
             except KeyboardInterrupt:
