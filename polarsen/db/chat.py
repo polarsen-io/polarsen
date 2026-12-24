@@ -150,13 +150,27 @@ class DbChat(TableID):
         await conn.execute(
             """
             UPDATE general.chats 
-            SET meta = COALESCE(meta, '{}') || jsonb_build_object(
+            SET meta = (COALESCE(meta, '{}') || jsonb_build_object(
                     'processing_started_at', now(),
                     'status', 'processing'
-            )
+            )) - 'has_new_messages'
             WHERE id = ANY($1)
             """,
             chat_ids,
+        )
+
+    @staticmethod
+    async def set_has_new_messages(conn: asyncpg.Connection, chat_id: int) -> None:
+        """Requeue an indexed chat, or have a running indexing requeue it once done."""
+        await conn.execute(
+            """
+            UPDATE general.chats
+            SET meta = CASE WHEN meta ->> 'status' = 'processing' THEN meta || '{"has_new_messages": true}'
+                            ELSE meta - 'status' END
+            WHERE id = $1
+              AND meta ->> 'status' IN ('processing', 'done')
+            """,
+            chat_id,
         )
 
     @staticmethod
@@ -202,14 +216,15 @@ class DbChat(TableID):
 
     @staticmethod
     async def set_processing_done(conn: asyncpg.Connection, chat_ids: list[int]) -> None:
-        """Set the chats as done in the meta field."""
+        """Set the chats as done in the meta field, or as waiting when messages arrived meanwhile."""
         await conn.execute(
             """
             UPDATE general.chats 
             SET meta = (COALESCE(meta, '{}') || jsonb_build_object(
                     'processing_done_at', now(),
-                    'status', 'done'
+                    'status', CASE WHEN meta ? 'has_new_messages' THEN NULL ELSE 'done' END
             )) - 'processing_error' - 'processing_error_at' - 'error_message' - 'attempts' - 'retry_after'
+               - 'has_new_messages'
             WHERE id = ANY($1)
             """,
             chat_ids,
@@ -300,6 +315,11 @@ class DBChatMessage(TableID):
             [m.data for m in messages],
             on_conflict=PGConflictQuery(keys=["chat_id", "internal_code"]),
         )
+
+    @staticmethod
+    async def count(conn: asyncpg.Connection, *, chat_id: int) -> int:
+        """Number of messages stored for the chat."""
+        return await conn.fetchval("SELECT count(*) FROM general.chat_messages WHERE chat_id = $1", chat_id)
 
     @staticmethod
     async def get_ids(conn: asyncpg.Connection, internal_codes: list[str], *, chat_id: int) -> dict[str, int]:
@@ -453,12 +473,16 @@ class TelegramGroup(msgspec.Struct):
         )
         chat_user_ids = {m.internal_code: db_users[m.internal_code] for m in chat_users.values()}
 
+        nb_before = await DBChatMessage.count(conn, chat_id=chat_id)
         logs.info(f"Saving {len(self.messages)} chat messages")
         for batch in batched(self.messages, MESSAGES_BATCH_SIZE):
             await DBChatMessage.bulk_save(
                 conn,
                 [m.to_db_message(chat_user_id=chat_user_ids[str(m.from_user_id)], chat_id=chat_id) for m in batch],
             )
+
+        if await DBChatMessage.count(conn, chat_id=chat_id) > nb_before:
+            await DbChat.set_has_new_messages(conn, chat_id)
 
         # Resolve any pending reply links in this archive (including out-of-order parent arrivals)
         await conn.execute(
