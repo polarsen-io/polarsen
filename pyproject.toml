@@ -155,6 +155,8 @@ change_type_order = ["feat", "fix", "perf", "docs", "test", "chore"]
 [tool.uv]
 exclude-newer = "3 days"  # keep in sync with Renovate minimumReleaseAge
 exclude-newer-package = { piou = "1 day", padwan-ai = "1 day" }
+# urllib3-future also installs a urllib3/ folder: with both, a random one wins
+exclude-dependencies = ["urllib3"]
 
 [tool.uv.workspace]
 members = ["packages/*"]
