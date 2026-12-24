@@ -54,8 +54,8 @@ def gen_user(telegram_id: str | None = None, api_keys: dict[str, str] | None = N
     _id = Fake.id()
     return {
         "id": _id,
-        "first_name": Fake.unique.first_name(),
-        "last_name": Fake.unique.last_name(),
+        "first_name": Fake.first_name(),
+        "last_name": Fake.last_name(),
         "telegram_id": telegram_id,
         "internal_code": f"user-{_id}" if telegram_id is None else f"telegram_{telegram_id}",
         "api_keys": api_keys,

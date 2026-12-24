@@ -1,8 +1,11 @@
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Generator
 import contextlib
+from http import HTTPStatus
 from typing import Literal, TypeGuard, get_args
 
+import niquests
 from padwan_ai import GeminiClient, GrokClient, LLMClientBase, MistralClient, OpenAIClient
+from padwan_ai.errors import LLMError
 from padwan_ai.gemini.models import ThinkingConfig
 
 from polarsen import env
@@ -12,7 +15,9 @@ from .models import gemini, grok, mistral, openai, self_hosted
 __all__ = (
     "AISource",
     "ENV_VARS",
+    "RejectedAPIKeyError",
     "create_llm_client",
+    "detect_rejected_key",
     "get_source_from_model",
     "is_valid_source",
     "open_llm_client",
@@ -27,6 +32,43 @@ ENV_VARS: dict[AISource, str | None] = {
     "openai": env.OPENAI_API_KEY,
     "grok": env.GROK_API_KEY,
 }
+
+
+class RejectedAPIKeyError(Exception):
+    """An AI provider refused the API key it was sent."""
+
+    def __init__(self, provider: AISource) -> None:
+        super().__init__(f"{provider} rejected the API key")
+        self.provider = provider
+
+
+def _is_rejected_key(exc: LLMError | niquests.HTTPError) -> bool:
+    # padwan-ai chains the HTTPError; it raises it bare when the body is not JSON
+    http_error = exc.__cause__ if isinstance(exc, LLMError) else exc
+    if not isinstance(http_error, niquests.HTTPError) or http_error.response is None:
+        return False
+    if http_error.response.status_code == HTTPStatus.UNAUTHORIZED:
+        return True
+    # Gemini and Grok answer 400 for an invalid key
+    if http_error.response.status_code != HTTPStatus.BAD_REQUEST or not isinstance(exc, LLMError):
+        return False
+    match (exc.body or {}).get("error"):
+        case str(message):
+            return message.startswith("Incorrect API key")
+        case {"details": list(details)}:
+            return any(isinstance(d, dict) and d.get("reason") == "API_KEY_INVALID" for d in details)
+    return False
+
+
+@contextlib.contextmanager
+def detect_rejected_key(provider: AISource) -> Generator[None]:
+    """Turn a provider's refusal of the API key into RejectedAPIKeyError, leaving other failures as is."""
+    try:
+        yield
+    except (LLMError, niquests.HTTPError) as exc:
+        if not _is_rejected_key(exc):
+            raise
+        raise RejectedAPIKeyError(provider) from exc
 
 
 def resolve_api_key(api_key: str | None, env_key: str | None, env_var: str) -> str:

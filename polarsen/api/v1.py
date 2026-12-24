@@ -1,5 +1,6 @@
 from collections import defaultdict, deque
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Generator
+import contextlib
 import datetime as dt
 import math
 import os
@@ -15,7 +16,7 @@ from tracktolib.utils import BytesBuffer
 from polarsen import env
 from polarsen.common.chat import ChatSession
 from polarsen.common.search import search_user_messages
-from polarsen.common.utils import AISource, get_source_from_model
+from polarsen.common.utils import AISource, RejectedAPIKeyError, get_source_from_model
 from polarsen.db import ChatUpload as ChatUploadDB
 from polarsen.db.tokens import AuthenticatedToken, UserToken
 from polarsen.logs import logs
@@ -144,6 +145,20 @@ async def _require_rag_key(conn: asyncpg.Connection, user_id: int) -> str:
         reason="No Mistral API key configured for embeddings",
         error_code=ErrorCode.missing_api_key,
     )
+
+
+@contextlib.contextmanager
+def _rejected_key_as_api_error() -> Generator[None]:
+    try:
+        yield
+    except RejectedAPIKeyError as exc:
+        # logged since a rejected server key would otherwise no longer reach error tracking
+        logs.error(str(exc))
+        raise APIException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            reason=f"API key rejected by {exc.provider}",
+            error_code=ErrorCode.rejected_api_key,
+        ) from exc
 
 
 async def _read_upload_body(request: Request, max_bytes: int) -> bytes:
@@ -549,15 +564,16 @@ async def search_user_chats(
 
     rag_key = await _require_rag_key(conn, auth.user_id)
     allowed = sorted(auth.allowed_chat_ids) if auth.allowed_chat_ids is not None else None
-    hits = await search_user_messages(
-        conn,
-        user_id=auth.user_id,
-        query=body.query,
-        allowed_chat_ids=allowed,
-        chat_id=body.chat_id,
-        limit=body.limit,
-        api_key=rag_key,
-    )
+    with _rejected_key_as_api_error():
+        hits = await search_user_messages(
+            conn,
+            user_id=auth.user_id,
+            query=body.query,
+            allowed_chat_ids=allowed,
+            chat_id=body.chat_id,
+            limit=body.limit,
+            api_key=rag_key,
+        )
     return V1SearchResponse(
         query=body.query,
         results=[
@@ -620,9 +636,10 @@ async def ask_user_chat(
     rag_key = await _require_rag_key(conn, auth.user_id)
     chat_session = ChatSession.get_session(model_name=body.model, api_key=api_key, rag_api_key=rag_key)
     chat_username = await UserDB.get_telegram_chat_username(conn, chat_id, auth.user_id)
-    resp, debug = await chat_session.ask_rag(
-        conn=conn, chat_id=chat_id, question=body.question, user=chat_username, limit=body.limit
-    )
+    with _rejected_key_as_api_error():
+        resp, debug = await chat_session.ask_rag(
+            conn=conn, chat_id=chat_id, question=body.question, user=chat_username, limit=body.limit
+        )
     meta = await conn.fetchval("SELECT meta FROM general.users WHERE id = $1", auth.user_id)
     question_id = await QuestionDB(question=body.question, user_id=auth.user_id, meta=meta).save(conn)
     results: list[EmbeddingResult] = [

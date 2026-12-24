@@ -7,6 +7,7 @@ import msgspec
 
 from polarsen.db import UsageToken
 from .models import mistral
+from .utils import AISource, detect_rejected_key
 
 
 class EmbeddingsFn(Protocol):
@@ -15,7 +16,7 @@ class EmbeddingsFn(Protocol):
     ) -> Awaitable[tuple[list[list[float]], UsageToken]]: ...
 
 
-_EMBEDDINGS_FNS: dict[str, Callable[..., Awaitable[tuple[list[list[float]], UsageToken]]]] = {
+_EMBEDDINGS_FNS: dict[AISource, Callable[..., Awaitable[tuple[list[list[float]], UsageToken]]]] = {
     "mistral": mistral.fetch_embeddings,
 }
 
@@ -132,13 +133,14 @@ async def search_close_messages(
     conn: asyncpg.Connection,
     chat_id: int,
     question: str,
-    model_name: str = "mistral",
+    model_name: AISource = "mistral",
     limit: int = 3,
     api_key: str | None = None,
 ) -> list[CloseEmbedding]:
     """Embed question and return the closest message groups in chat_id."""
     embeddings_fn = _EMBEDDINGS_FNS[model_name]
-    embeddings, _ = await embeddings_fn(question, api_key=api_key)
+    with detect_rejected_key(model_name):
+        embeddings, _ = await embeddings_fn(question, api_key=api_key)
     results = await conn.fetch(_SEARCH_EMBEDDINGS_QUERY, embeddings[0], limit, chat_id)
     return [msgspec.convert(dict(x), CloseEmbedding) for x in results]
 
@@ -150,13 +152,14 @@ async def search_user_messages(
     query: str,
     allowed_chat_ids: list[int] | None = None,
     chat_id: int | None = None,
-    model_name: str = "mistral",
+    model_name: AISource = "mistral",
     limit: int = 5,
     api_key: str | None = None,
 ) -> list[ScopedCloseEmbedding]:
     """Embed query once and return top-k message groups scoped in SQL to user_id and allowed chats."""
     embeddings_fn = _EMBEDDINGS_FNS[model_name]
-    embeddings, _ = await embeddings_fn(query, api_key=api_key)
+    with detect_rejected_key(model_name):
+        embeddings, _ = await embeddings_fn(query, api_key=api_key)
     rows = await conn.fetch(
         _SEARCH_USER_EMBEDDINGS_QUERY,
         embeddings[0],

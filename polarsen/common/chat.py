@@ -10,7 +10,7 @@ from padwan_ai import ChatMessage
 
 from polarsen.db import UsageToken
 from .search import CloseEmbedding, search_close_messages
-from .utils import AISource, get_source_from_model, open_llm_client
+from .utils import AISource, detect_rejected_key, get_source_from_model, open_llm_client
 
 ASK_SYSTEM_PROMPT = textwrap.dedent("""
 You are a helpful assistant that answers questions based on the provided context.
@@ -153,7 +153,8 @@ class ChatSession:
             temperature=temperature,
             disable_thinking=disable_thinking,
         ) as client:
-            chat_resp, token = await client.complete_chat(pending)
+            with detect_rejected_key(self.model_source):
+                chat_resp, token = await client.complete_chat(pending)
         content = chat_resp["content"]
         if content is None:
             raise ValueError(
