@@ -1,3 +1,5 @@
+import json
+
 import pytest
 from tracktolib.pg_sync import fetch_all, insert_many, insert_one
 
@@ -11,7 +13,44 @@ SIMPLE_TELEGRAM_GROUP = gen_telegram_group()
 EXPECTED_SIMPLE_TELEGRAM_GROUP = {
     "chat_users": 2,
     "chats": 1,
-    "messages": 3,
+    "messages": [m["text"] for m in SIMPLE_TELEGRAM_GROUP["messages"]],
+}
+
+FORMATTED_TEXT = [
+    {"type": "text_link", "text": "the site", "href": "https://example.com"},
+    "or",
+    {"type": "pre", "text": "print()", "language": "python"},
+    {"type": "blockquote", "text": "quoted", "collapsed": False},
+]
+FORMATTED_TELEGRAM_GROUP = {
+    **gen_telegram_group(),
+    "messages": [
+        {"id": 1, "type": "service", "date": "2022-01-23T12:00:00", "action": "create_group", "actor": "A", "text": ""},
+        {
+            "id": 2,
+            "type": "message",
+            "date": "2022-01-23T12:00:01",
+            "from": "A",
+            "from_id": "user1",
+            "text": FORMATTED_TEXT,
+            "text_entities": FORMATTED_TEXT,
+        },
+        {"id": 3, "type": "unsupported"},
+        {
+            "id": 4,
+            "type": "message",
+            "date": "2022-01-23T12:00:02",
+            "from": "A",
+            "from_id": "user1",
+            "rich_message": {
+                "rtl": False,
+                "blocks": [
+                    {"type": "paragraph", "text": {"type": "bold", "text": {"type": "plain", "text": "rich"}}},
+                    {"type": "paragraph", "text": {"type": "concat", "text": [{"type": "plain", "text": "text"}]}},
+                ],
+            },
+        },
+    ],
 }
 
 
@@ -21,20 +60,29 @@ def setup(engine):
 
 
 @pytest.mark.parametrize(
-    "data,expected", [pytest.param(SIMPLE_TELEGRAM_GROUP, EXPECTED_SIMPLE_TELEGRAM_GROUP, id="simple")]
+    "data,expected",
+    [
+        pytest.param(SIMPLE_TELEGRAM_GROUP, EXPECTED_SIMPLE_TELEGRAM_GROUP, id="simple"),
+        pytest.param(
+            FORMATTED_TELEGRAM_GROUP,
+            {"chat_users": 1, "chats": 1, "messages": ["the site or print() quoted", "rich text"]},
+            id="formatted-service-unsupported-rich",
+        ),
+    ],
 )
-def test_load_save_telegram_group(data, expected, loop, aengine, engine):
+def test_load_save_telegram_group(data, expected, loop, aengine, engine, monkeypatch):
     from polarsen.db.chat import TelegramGroup
 
-    group = TelegramGroup.load(data)
+    monkeypatch.setattr("polarsen.db.chat.MESSAGES_BATCH_SIZE", 2)
+    group = TelegramGroup.load(json.dumps(data).encode())
 
     loop.run_until_complete(group.save(aengine, created_by=USER["id"]))
     chat_users_db = fetch_all(engine, "SELECT * FROM general.chat_users")
     assert len(chat_users_db) == expected["chat_users"]
     chats_db = fetch_all(engine, "SELECT * FROM general.chats")
     assert len(chats_db) == expected["chats"]
-    messages_db = fetch_all(engine, "SELECT * FROM general.chat_messages")
-    assert len(messages_db) == expected["messages"]
+    messages_db = fetch_all(engine, "SELECT message FROM general.chat_messages ORDER BY sent_at")
+    assert [m["message"] for m in messages_db] == expected["messages"]
 
 
 FAILED = {"status": "failed", "attempts": 5, "retry_after": None}

@@ -1,4 +1,4 @@
-import json
+import asyncio
 import logging
 import re
 
@@ -13,27 +13,8 @@ from polarsen.db.utils import error_text
 from polarsen.logs import logs
 from polarsen.s3_utils import s3_get_object
 
-PENDING_CHAT_UPLOADS_QUERY = """
-WITH next_uploads AS (
-  SELECT id, user_id
-  FROM general.chat_uploads
-  WHERE processed_at IS NULL
-    AND error_count < $2
-  ORDER BY created_at
-  FOR UPDATE SKIP LOCKED
-  LIMIT $1
-)
-SELECT
-  cu.id,
-  cu.file_path,
-  cu.chat_type_id,
-  c.internal_code AS chat_source,
-  cu.user_id as uploaded_by
-FROM next_uploads n
-JOIN general.chat_uploads cu ON cu.id = n.id
-LEFT JOIN general.chat_types c ON c.id = cu.chat_type_id;
-"""
-
+# Seconds before a stuck upload counts as failed; the retry of a failed one holds up the queue
+UPLOAD_TIMEOUT = 15 * 60
 
 _QUERY_RE = re.compile(r"\?[^\s'\"]+")
 
@@ -43,18 +24,52 @@ def _redact_urls(message: str) -> str:
     return _QUERY_RE.sub("?[REDACTED]", message)
 
 
-async def fetch_pending_uploads(
-    conn: asyncpg.Connection, limit: int = 10_000, *, max_retries: int | None = None
-) -> list[asyncpg.Record]:
-    _max_retries = env.MAX_INGESTION_RETRIES if max_retries is None else max_retries
-    records = await conn.fetch(PENDING_CHAT_UPLOADS_QUERY, limit, _max_retries)
-    return records
-
-
 async def _lock_chat_ingest(conn: asyncpg.Connection, owner_id: int, chat_type_id: int, internal_code: str) -> None:
     """Serialize concurrent uploads of the same owner's archive."""
     lock_key = f"{owner_id}:{chat_type_id}:{internal_code}"
     await conn.execute("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", lock_key)
+
+
+async def _process_upload(
+    client: niquests.AsyncSession,
+    conn: asyncpg.Connection,
+    s3_client: botocore.client.BaseClient,
+    upload: asyncpg.Record,
+    *,
+    bucket: str,
+    max_retries: int,
+    logger: logging.Logger | logging.LoggerAdapter,
+) -> int | None:
+    """Ingest a claimed upload and return its chat id, or record the failed attempt and return None."""
+    upload_id, file_path = upload["id"], upload["file_path"]
+    async with conn.transaction():
+        if not await ChatUpload.lock_claim(conn, upload_id, upload["claimed_at"]):
+            logger.warning(f"Chat upload {upload_id} was claimed by another worker, skipping")
+            return None
+        try:
+            # Savepoint: a failure rolls the chat back but keeps the lock on the upload
+            async with asyncio.timeout(UPLOAD_TIMEOUT), conn.transaction():
+                if upload["chat_source"] != "telegram":
+                    raise ValueError(f"Unsupported chat source {upload['chat_source']!r}")
+                export = await s3_get_object(s3=s3_client, client=client, bucket=bucket, key=file_path)
+                if export is None:
+                    raise FileNotFoundError(f"Failed to fetch file {file_path!r} from S3 for chat upload {upload_id}")
+                group = TelegramGroup.load(export)
+                del export  # as large as the parsed messages
+                await _lock_chat_ingest(conn, upload["uploaded_by"], upload["chat_type_id"], str(group.group_id))
+                chat_id = await group.save(conn=conn, created_by=upload["uploaded_by"])
+                await ChatUpload.mark_processed(conn, chat_id=chat_id, upload_id=upload_id)
+            return chat_id
+        except Exception as e:
+            safe_err = _redact_urls(error_text(e))
+            logger.error(f"Failed to process chat upload {upload_id} ({file_path!r}): {safe_err}")
+            error_count = await ChatUpload.mark_error(conn, upload_id=upload_id)
+            if error_count >= max_retries:
+                logger.warning(
+                    f"Chat upload {upload_id} failed {error_count} times, "
+                    f"no longer retried (MAX_INGESTION_RETRIES={max_retries})"
+                )
+            return None
 
 
 async def process_uploads(
@@ -67,51 +82,35 @@ async def process_uploads(
     max_retries: int | None = None,
     logger: None | logging.LoggerAdapter = None,
 ) -> list[int]:
-    """Process pending chat uploads from S3; isolate per-upload failures and cap retries."""
+    """
+    Process up to `limit` pending uploads, each in its own transaction, and return their chat ids.
+    Call it outside a transaction: a claim must be committed to survive a killed worker.
+    """
+    if conn.is_in_transaction():
+        raise RuntimeError("process_uploads must be called outside a transaction")
     _logs = logger or logs
     _max_retries = env.MAX_INGESTION_RETRIES if max_retries is None else max_retries
     bucket = env.CHAT_UPLOADS_S3_BUCKET
     if not bucket:
         raise ValueError("CHAT_UPLOADS_S3_BUCKET must be set")
-    pending_uploads = await fetch_pending_uploads(conn, limit=limit, max_retries=_max_retries)
-    if not pending_uploads:
+    for upload_id in await ChatUpload.fail_abandoned(conn):
+        _logs.error(f"Chat upload {upload_id} was abandoned by its worker, counted as a failed attempt")
+    nb_pending = min(limit, await ChatUpload.count_pending(conn, max_retries=_max_retries))
+    if not nb_pending:
         _logs.debug("No pending chat uploads to process.")
         return []
-    _logs.info(f"Found {len(pending_uploads)} pending chat uploads to process.")
+    _logs.info(f"Found {nb_pending} pending chat uploads to process.")
 
-    chat_ids = []
-    for _upload in track(pending_uploads, disable=not show_progress, show_speed=True, description="Uploads..."):
-        upload_id = _upload["id"]
-        file_path = _upload["file_path"]
-        chat_type_id = _upload["chat_type_id"]
-        chat_source = _upload["chat_source"]
-        uploaded_by = _upload["uploaded_by"]
-
-        _logs.debug(f"Processing chat upload {upload_id=} {file_path=} {chat_source=}")
-
-        try:
-            file_data = await s3_get_object(s3=s3_client, client=client, bucket=bucket, key=file_path)
-            if file_data is None:
-                raise FileNotFoundError(f"Failed to fetch file {file_path!r} from S3 for chat upload {upload_id}")
-
-            match chat_source:
-                case "telegram":
-                    group = TelegramGroup.load(json.loads(file_data.decode("utf-8")), show_progress=show_progress)
-                    # Each upload runs in its own savepoint so a DB failure rolls back cleanly without aborting the batch.
-                    async with conn.transaction():
-                        await _lock_chat_ingest(conn, uploaded_by, chat_type_id, str(group.group_id))
-                        chat_id = await group.save(conn=conn, created_by=uploaded_by)
-                        await ChatUpload.mark_processed(conn, chat_id=chat_id, upload_id=upload_id)
-                case _:
-                    raise ValueError(f"Unsupported chat source {chat_source!r}")
+    tried: list[int] = []
+    chat_ids: list[int] = []
+    for _ in track(range(nb_pending), disable=not show_progress, show_speed=True, description="Uploads..."):
+        upload = await ChatUpload.claim(conn, max_retries=_max_retries, exclude=tried)
+        if upload is None:
+            break
+        tried.append(upload["id"])
+        chat_id = await _process_upload(
+            client, conn, s3_client, upload, bucket=bucket, max_retries=_max_retries, logger=_logs
+        )
+        if chat_id is not None:
             chat_ids.append(chat_id)
-        except Exception as e:
-            safe_err = _redact_urls(error_text(e))
-            _logs.error(f"Failed to process chat upload {upload_id} ({file_path!r}): {safe_err}")
-            error_count = await ChatUpload.mark_error(conn, upload_id=upload_id)
-            if error_count >= _max_retries:
-                _logs.warning(
-                    f"Chat upload {upload_id} failed {error_count} times, "
-                    f"no longer retried (MAX_INGESTION_RETRIES={_max_retries})"
-                )
     return chat_ids

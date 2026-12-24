@@ -1,9 +1,10 @@
 import datetime as dt
-from collections.abc import Sequence
-from dataclasses import dataclass, field, asdict
+from collections.abc import Iterator, Sequence
+from dataclasses import dataclass, field
+from itertools import batched
 
 import asyncpg
-from rich.progress import track
+import msgspec
 from tracktolib.pg import insert_many, PGConflictQuery, insert_returning
 
 from polarsen import env
@@ -14,7 +15,6 @@ from .utils import TableID
 __all__ = (
     "DBChatUser",
     "DBChatMessage",
-    "TelegramTextEntity",
     "TelegramMessage",
     "TelegramGroup",
     "CHAT_SOURCE_MAPPING",
@@ -46,6 +46,12 @@ CHAT_SOURCE_MAPPING = {
 }
 
 DELETED_CHAT_NAME = "Deleted account"
+
+# Messages converted and inserted at once, to bound memory on large exports
+MESSAGES_BATCH_SIZE = 5_000
+
+# Longer than the time between claiming an upload and locking it, which a live worker then keeps locked
+CLAIM_GRACE = dt.timedelta(minutes=1)
 
 
 @dataclass
@@ -302,75 +308,54 @@ class DBChatMessage(TableID):
         return {x["internal_code"]: x["id"] for x in _data}
 
 
-@dataclass
-class TelegramTextEntity:
-    type: str
+def _iter_texts(node: object) -> Iterator[str]:
+    """Yield the strings found under a `text` key at any depth, in document order."""
+    if isinstance(node, dict):
+        for key, value in node.items():
+            if key == "text" and isinstance(value, str):
+                yield value
+            elif key != "old_text":
+                yield from _iter_texts(value)
+    elif isinstance(node, list):
+        for item in node:
+            yield from _iter_texts(item)
+
+
+class TelegramTextPart(msgspec.Struct, gc=False):
+    """Formatted part of a message (link, mention, code...), limited to its text."""
+
     text: str
-    user_id: int | None = None
-    document_id: str | None = None
 
 
-def _fmt_text(text: str | dict | list[str | dict]) -> str:
-    """
-    Format text with entities
-    """
-    if isinstance(text, str):
-        return text
-    if isinstance(text, list):
-        return " ".join([_fmt_text(t) for t in text])
+class TelegramMessage(msgspec.Struct, gc=False):
+    """Message of a Telegram export, limited to the fields we store. Service and unsupported ones lack most fields."""
 
-    if not isinstance(text, dict):
-        raise ValueError(f"Invalid text format: {type(text).__name__}")
-
-    _text = text.get("text")
-    if not isinstance(_text, str):
-        raise ValueError(f"Invalid text format: {type(_text).__name__}")
-    return _text
-
-
-@dataclass
-class TelegramMessage:
-    chat_id: int
-    message_id: int
-    message_type: str
-    message_date: dt.datetime
-    from_user_id: int
-    from_user: str
-    text: str
-    text_entities: list[TelegramTextEntity] = field(default_factory=list)
+    message_id: int = msgspec.field(name="id")
+    message_date: dt.datetime | None = msgspec.field(default=None, name="date")
+    from_user_id: str | int | None = msgspec.field(default=None, name="from_id")
+    from_user: str | None = msgspec.field(default=None, name="from")  # null for deleted accounts
+    text: str | list[str | TelegramTextPart] | None = None
+    rich_message: dict[str, object] | None = None  # replaces text since Telegram Desktop 7.5
+    action: str | None = None
     reply_to_message_id: int | None = None
 
     @property
-    def data(self):
-        return asdict(self)
+    def is_stored(self) -> bool:
+        return self.action is None and self.from_user_id is not None
 
-    @classmethod
-    def load(cls, chat_id: int, msg: dict):
-        # Telegram omits from_id only when there is no sender to attribute
-        if msg.get("action") is not None or msg.get("from_id") is None:
-            return
-
-        try:
-            _text = _fmt_text(msg["text"])
-            if _text is None:
-                return
-
-            return cls(
-                chat_id=chat_id,
-                message_id=msg["id"],
-                message_type=msg["type"],
-                message_date=dt.datetime.fromisoformat(msg["date"]),
-                from_user_id=msg["from_id"],
-                from_user=msg.get("from") or "",  # null for deleted accounts
-                text=_text,
-                text_entities=[TelegramTextEntity(**te) for te in msg["text_entities"]],
-                reply_to_message_id=msg.get("reply_to_message_id"),
-            )
-        except (KeyError, TypeError) as e:
-            logs.error(f"Invalid Telegram message id={msg.get('id')}: {type(e).__name__}")
-            raise e
+    @property
+    def plain_text(self) -> str:
+        if self.rich_message is not None:
+            return " ".join(_iter_texts(self.rich_message))
+        if self.text is None:
+            raise ValueError(f"Telegram message {self.message_id} has no text")
+        if isinstance(self.text, str):
+            return self.text
+        return " ".join(part if isinstance(part, str) else part.text for part in self.text)
 
     def to_db_message(self, chat_id: int, chat_user_id: int, reply_to_chat_id: int | None = None) -> DBChatMessage:
+        if self.message_date is None:
+            raise ValueError(f"Telegram message {self.message_id} has no date")
         reply_code = (
             str(self.reply_to_message_id)
             if self.reply_to_message_id is not None and self.reply_to_message_id != self.message_id
@@ -380,7 +365,7 @@ class TelegramMessage:
             chat_id=chat_id,
             internal_code=str(self.message_id),
             sent_at=self.message_date,
-            message=self.text,
+            message=self.plain_text,
             chat_user_id=chat_user_id,
             reply_to_id=reply_to_chat_id,
             reply_to_internal_code=reply_code,
@@ -390,50 +375,36 @@ class TelegramMessage:
         return DBChatUser(
             chat_id=chat_id,
             internal_code=str(self.from_user_id),
-            username=self.from_user,
+            username=self.from_user or "",
             chat_source_id=CHAT_SOURCE_MAPPING["telegram"],
         )
 
 
-@dataclass
-class TelegramGroup:
-    name: str
-    group_type: str
-    group_id: int
-    messages: list[TelegramMessage] = field(default_factory=list)
+class TelegramGroup(msgspec.Struct):
+    """Telegram export of a single chat."""
+
+    group_id: int = msgspec.field(name="id")
+    group_type: str = msgspec.field(name="type")
+    name: str | None  # null for deleted accounts
+    messages: list[TelegramMessage]
 
     @classmethod
-    def load(cls, group: dict, *, show_progress: bool = False):
-        messages = []
-        nb_skipped = 0
-        raw_messages = group.pop("messages")
-        for msg in track(raw_messages, disable=not show_progress):
-            _msg = TelegramMessage.load(chat_id=msg["id"], msg=msg)
-            if _msg is not None:
-                messages.append(_msg)
-            else:
-                nb_skipped += 1
-
+    def load(cls, export: bytes) -> "TelegramGroup":
+        """Parse a JSON export, keeping only the messages that have a sender."""
+        group = msgspec.json.decode(export, type=cls)
+        kept = [m for m in group.messages if m.is_stored]
+        nb_skipped = len(group.messages) - len(kept)
         if nb_skipped > 0:
             logs.warning(f"Skipped {nb_skipped} messages")
-        if not messages and any(m.get("action") is None and m.get("from_id") is None for m in raw_messages):
+        if not kept and any(m.action is None for m in group.messages):
             raise ValueError("Telegram export has no message with a sender")
-
-        try:
-            return cls(
-                name=group["name"] or DELETED_CHAT_NAME,
-                group_type=group["type"],
-                group_id=group["id"],
-                messages=messages,
-            )
-        except KeyError as e:
-            logs.error(f"Invalid Telegram export: missing {e}")
-            raise e
+        group.messages = kept
+        return group
 
     def to_db_chat(self, created_by: int) -> DbChat:
         return DbChat(
             internal_code=str(self.group_id),
-            name=self.name,
+            name=self.name or DELETED_CHAT_NAME,
             created_by=created_by,
             chat_type_id=CHAT_SOURCE_MAPPING["telegram"],
         )
@@ -446,9 +417,9 @@ class TelegramGroup:
         chat_ids = await DbChat.get_ids(conn, [db_chat.internal_code], created_by=created_by, chat_type_id=source_id)
         chat_id = chat_ids[str(self.group_id)]
 
-        chat_users: dict[int, DBChatUser] = {}
+        chat_users: dict[str | int | None, DBChatUser] = {}
         for m in self.messages:
-            if m is not None and (m.from_user or m.from_user_id not in chat_users):
+            if m.from_user or m.from_user_id not in chat_users:
                 chat_users[m.from_user_id] = m.to_db_user(chat_id=chat_id)
         if chat_users:
             logs.info(f"Saving {len(chat_users)} chat users")
@@ -482,13 +453,12 @@ class TelegramGroup:
         )
         chat_user_ids = {m.internal_code: db_users[m.internal_code] for m in chat_users.values()}
 
-        all_messages = [
-            m.to_db_message(chat_user_id=chat_user_ids[str(m.from_user_id)], chat_id=chat_id)
-            for m in self.messages
-            if m is not None
-        ]
-        logs.info(f"Saving {len(all_messages)} chat messages")
-        await DBChatMessage.bulk_save(conn, all_messages)
+        logs.info(f"Saving {len(self.messages)} chat messages")
+        for batch in batched(self.messages, MESSAGES_BATCH_SIZE):
+            await DBChatMessage.bulk_save(
+                conn,
+                [m.to_db_message(chat_user_id=chat_user_ids[str(m.from_user_id)], chat_id=chat_id) for m in batch],
+            )
 
         # Resolve any pending reply links in this archive (including out-of-order parent arrivals)
         await conn.execute(
@@ -563,11 +533,102 @@ class ChatUpload(TableID):
         return _data["id"]
 
     @staticmethod
+    async def count_pending(conn: asyncpg.Connection, *, max_retries: int) -> int:
+        """Count the uploads a worker can claim."""
+        return await conn.fetchval(
+            """
+            SELECT count(*)
+            FROM general.chat_uploads
+            WHERE processed_at IS NULL
+              AND claimed_at IS NULL
+              AND error_count < $1
+            """,
+            max_retries,
+        )
+
+    @staticmethod
+    async def claim(
+        conn: asyncpg.Connection, *, max_retries: int, exclude: Sequence[int] = ()
+    ) -> asyncpg.Record | None:
+        """
+        Mark the oldest pending upload as started; commit it before processing.
+        One that already failed runs alone, so it cannot take others down with it again: wait for its turn (None).
+        """
+        async with conn.transaction():
+            # Serialize claims, so that each one sees the others
+            await conn.execute("SELECT pg_advisory_xact_lock(hashtextextended('general.chat_uploads.claim', 0))")
+            return await conn.fetchrow(
+                """
+                WITH next_upload AS (
+                    SELECT id, error_count
+                    FROM general.chat_uploads
+                    WHERE processed_at IS NULL
+                      AND claimed_at IS NULL
+                      AND error_count < $1
+                      AND id <> ALL($2::bigint[])
+                    ORDER BY created_at
+                    FOR UPDATE SKIP LOCKED
+                    LIMIT 1
+                )
+                UPDATE general.chat_uploads cu
+                SET claimed_at = clock_timestamp()
+                FROM next_upload n
+                WHERE cu.id = n.id
+                  AND NOT EXISTS (
+                      SELECT 1
+                      FROM general.chat_uploads running
+                      WHERE running.processed_at IS NULL
+                        AND running.claimed_at IS NOT NULL
+                        AND (running.error_count > 0 OR n.error_count > 0)
+                  )
+                RETURNING cu.id, cu.file_path, cu.chat_type_id, cu.claimed_at, cu.user_id AS uploaded_by,
+                    (SELECT c.internal_code FROM general.chat_types c WHERE c.id = cu.chat_type_id) AS chat_source
+                """,
+                max_retries,
+                list(exclude),
+            )
+
+    @staticmethod
+    async def lock_claim(conn: asyncpg.Connection, upload_id: int, claimed_at: dt.datetime) -> bool:
+        """Lock a claimed upload until the end of the transaction; False if the claim is no longer ours."""
+        locked = await conn.fetchval(
+            "SELECT TRUE FROM general.chat_uploads WHERE id = $1 AND claimed_at = $2 FOR UPDATE SKIP LOCKED",
+            upload_id,
+            claimed_at,
+        )
+        return bool(locked)
+
+    @staticmethod
+    async def fail_abandoned(conn: asyncpg.Connection) -> list[int]:
+        """Count a failed attempt for claimed uploads nobody holds a lock on: their worker died. Returns their ids."""
+        records = await conn.fetch(
+            """
+            WITH abandoned AS (
+                SELECT id
+                FROM general.chat_uploads
+                WHERE processed_at IS NULL
+                  AND claimed_at < NOW() - $1::interval
+                FOR UPDATE SKIP LOCKED
+            )
+            UPDATE general.chat_uploads cu
+            SET error_count = cu.error_count + 1,
+                error_at = NOW(),
+                claimed_at = NULL
+            FROM abandoned a
+            WHERE cu.id = a.id
+            RETURNING cu.id
+            """,
+            CLAIM_GRACE,
+        )
+        return [r["id"] for r in records]
+
+    @staticmethod
     async def mark_processed(conn: asyncpg.Connection, chat_id: int, upload_id: int) -> None:
         await conn.execute(
             """
             UPDATE general.chat_uploads 
             SET processed_at = NOW(),
+                claimed_at = NULL,
                 chat_id = $2
             WHERE id = $1
                 """,
@@ -582,7 +643,8 @@ class ChatUpload(TableID):
             """
             UPDATE general.chat_uploads
             SET error_count = error_count + 1,
-                error_at = NOW()
+                error_at = NOW(),
+                claimed_at = NULL
             WHERE id = $1
             RETURNING error_count
             """,

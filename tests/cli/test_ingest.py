@@ -12,6 +12,7 @@ from tracktolib.pg_sync import fetch_all, insert_many
 
 from polarsen import env
 from polarsen.db.chat import check_access_to_chat
+from tests.conftest import PG_URL
 from tests.data.db import (
     gen_chat_upload,
     gen_telegram_group,
@@ -100,8 +101,7 @@ def test_process_uploads_isolates_duplicate_telegram_groups_across_owners(
         async def worker(conn):
             async with niquests.AsyncSession() as session:
                 with get_s3_client() as s3:
-                    async with conn.transaction():
-                        return await process_uploads(session, conn, s3, limit=1)
+                    return await process_uploads(session, conn, s3, limit=1)
 
         try:
             res_a, res_b = await asyncio.gather(worker(conn_a), worker(conn_b))
@@ -225,8 +225,7 @@ def test_process_uploads_reimport_for_same_owner_appends_and_links_replies(
     async def run():
         async with niquests.AsyncSession() as session:
             with get_s3_client() as s3:
-                async with aengine.transaction():
-                    return await process_uploads(session, aengine, s3)
+                return await process_uploads(session, aengine, s3)
 
     chat_ids = loop.run_until_complete(run())
     assert len(chat_ids) == 2 and chat_ids[0] == chat_ids[1]
@@ -307,8 +306,7 @@ def test_process_uploads_unnamed_senders(
     async def run():
         async with niquests.AsyncSession() as session:
             with get_s3_client() as s3:
-                async with aengine.transaction():
-                    return await process_uploads(session, aengine, s3)
+                return await process_uploads(session, aengine, s3)
 
     assert len(loop.run_until_complete(run())) == len(exports)
     assert [r["name"] for r in fetch_all(engine, "SELECT name FROM general.chats")] == [expected_chat]
@@ -355,8 +353,7 @@ def test_reimport_after_quarantine_creates_fresh_archive(engine, minio_client: M
     async def run():
         async with niquests.AsyncSession() as session:
             with get_s3_client() as s3:
-                async with aengine.transaction():
-                    return await process_uploads(session, aengine, s3)
+                return await process_uploads(session, aengine, s3)
 
     chat_ids = loop.run_until_complete(run())
     assert len(chat_ids) == 1 and chat_ids[0] != quarantined["id"]
@@ -371,6 +368,8 @@ def test_reimport_after_quarantine_creates_fresh_archive(engine, minio_client: M
         pytest.param("db-savepoint-rollback", 5, 1, 1, id="db-failure-rolls-back-savepoint"),
         pytest.param("unencodable-text", 5, 1, 1, id="unencodable-text"),
         pytest.param("no-sender", 5, 1, 1, id="no-message-with-a-sender"),
+        pytest.param("no-date", 5, 1, 1, id="message-without-a-date"),
+        pytest.param("stuck", 5, 1, 1, id="stuck-upload-times-out"),
     ],
 )
 def test_process_uploads_isolates_failures_and_caps_retries(
@@ -412,18 +411,27 @@ def test_process_uploads_isolates_failures_and_caps_retries(
         bad_group["messages"][0]["text"] = bad_text
         bad_group["messages"][0]["text_entities"] = [{"type": "plain", "text": bad_text}]
         _put_json(minio_client, upload_bucket, bad["file_path"], bad_group)
-    elif failure_mode == "no-sender":
+    elif failure_mode in ("no-sender", "no-date"):
         for msg in bad_group["messages"]:
-            del msg["from_id"]
+            del msg["from_id" if failure_mode == "no-sender" else "date"]
         _put_json(minio_client, upload_bucket, bad["file_path"], bad_group)
+
+    elif failure_mode == "stuck":
+        _put_json(minio_client, upload_bucket, bad["file_path"], bad_group)
+
+        async def _stuck_lock(_conn, _owner_id, _chat_type_id, internal_code):
+            if internal_code == str(bad_group["id"]):
+                await asyncio.sleep(60)
+
+        monkeypatch.setattr("polarsen.cli.ingest._lock_chat_ingest", _stuck_lock)
+        monkeypatch.setattr("polarsen.cli.ingest.UPLOAD_TIMEOUT", 2)
 
     monkeypatch.setattr("polarsen.cli.ingest.env.MAX_INGESTION_RETRIES", max_retries)
 
     async def _run_once():
         async with get_conn(PG_URL) as conn, niquests.AsyncSession() as session:
             with get_s3_client() as s3:
-                async with conn.transaction():
-                    return await process_uploads(session, conn, s3)
+                return await process_uploads(session, conn, s3)
 
     results = [loop.run_until_complete(_run_once()) for _ in range(passes)]
     assert len(results[0]) == 1 and all(r == [] for r in results[1:])
@@ -431,8 +439,10 @@ def test_process_uploads_isolates_failures_and_caps_retries(
     expected_log = {
         "missing-s3-object": "Failed to process",
         "db-savepoint-rollback": "violates check constraint",
-        "unencodable-text": "DataError",
+        "unencodable-text": "JSON is malformed",
         "no-sender": "no message with a sender",
+        "no-date": "has no date",
+        "stuck": "TimeoutError",
     }[failure_mode]
     assert expected_log in caplog.text and "xxxx" not in caplog.text
 
@@ -444,3 +454,129 @@ def test_process_uploads_isolates_failures_and_caps_retries(
     assert uploads[bad["id"]]["processed_at"] is None and uploads[bad["id"]]["error_count"] == expected_errors
     assert len(fetch_all(engine, "SELECT id FROM general.chats")) == 1
     assert len(fetch_all(engine, "SELECT id FROM general.chat_messages")) == 3
+
+
+@pytest.fixture
+def two_uploads(engine, minio_client: Minio, upload_bucket):
+    """An older and a newer valid pending upload."""
+    telegram_id = load_chat_types(engine, as_dict=True)["telegram"]["id"]
+    user = gen_user()
+    uploads = [gen_chat_upload(user_id=user["id"], chat_type_id=telegram_id) for _ in range(2)]
+    for i, upload in enumerate(uploads):
+        upload["created_at"] = dt.datetime(2024, 1, 1, 10, 0, i)
+    with engine.cursor() as cur:
+        insert_many(cur, "general.users", [user])
+        insert_many(cur, "general.chat_uploads", uploads)
+    engine.commit()
+    for upload in uploads:
+        _put_json(minio_client, upload_bucket, upload["file_path"], gen_telegram_group())
+    return uploads
+
+
+class WorkerKilled(BaseException):
+    """Stands for a SIGKILL: no handler runs and the connection drops."""
+
+
+@pytest.mark.parametrize(
+    "grace,passes,expected_error_count,expected_claimed",
+    [
+        pytest.param(dt.timedelta(0), 4, 2, False, id="counted-up-to-the-cap"),
+        pytest.param(dt.timedelta(minutes=1), 2, 0, True, id="recent-claim-left-alone"),
+    ],
+)
+def test_upload_killing_its_worker_does_not_block_others(
+    engine, two_uploads, loop, monkeypatch, grace, passes, expected_error_count, expected_claimed
+):
+    import niquests
+    from polarsen.cli import ingest
+    from polarsen.s3_utils import get_s3_client
+
+    killer, good = two_uploads
+    monkeypatch.setattr("polarsen.db.chat.CLAIM_GRACE", grace)
+    mark_processed = ingest.ChatUpload.mark_processed
+
+    async def _mark_processed(conn, chat_id, upload_id):
+        if upload_id == killer["id"]:
+            conn.terminate()
+            raise WorkerKilled
+        await mark_processed(conn, chat_id=chat_id, upload_id=upload_id)
+
+    monkeypatch.setattr(ingest.ChatUpload, "mark_processed", _mark_processed)
+
+    async def run_worker():
+        conn = await asyncpg.connect(PG_URL)
+        try:
+            async with niquests.AsyncSession() as session:
+                with get_s3_client() as s3:
+                    await ingest.process_uploads(session, conn, s3, limit=1, max_retries=2)
+        except (WorkerKilled, asyncpg.InterfaceError):
+            pass
+        finally:
+            conn.terminate()
+
+    for _ in range(passes):
+        loop.run_until_complete(run_worker())
+
+    uploads = {r["id"]: r for r in fetch_all(engine, "SELECT * FROM general.chat_uploads")}
+    assert uploads[good["id"]]["processed_at"] is not None and uploads[good["id"]]["error_count"] == 0
+    assert uploads[killer["id"]]["processed_at"] is None
+    assert uploads[killer["id"]]["error_count"] == expected_error_count
+    assert (uploads[killer["id"]]["claimed_at"] is not None) == expected_claimed
+    assert len(fetch_all(engine, "SELECT id FROM general.chats")) == 1
+
+
+def test_running_upload_is_not_abandoned(two_uploads, loop, monkeypatch):
+    """Neither a slow worker's lock nor its claim can be taken over."""
+    import niquests
+    from polarsen.cli.ingest import process_uploads
+    from polarsen.db.chat import ChatUpload
+    from polarsen.s3_utils import get_s3_client
+
+    monkeypatch.setattr("polarsen.db.chat.CLAIM_GRACE", dt.timedelta(0))
+
+    async def run():
+        slow, other = await asyncpg.connect(PG_URL), await asyncpg.connect(PG_URL)
+        try:
+            upload = await ChatUpload.claim(slow, max_retries=2)
+            assert upload is not None and upload["id"] == two_uploads[0]["id"]
+            async with slow.transaction():
+                assert await ChatUpload.lock_claim(slow, upload["id"], upload["claimed_at"])
+                assert await ChatUpload.fail_abandoned(other) == []
+                assert not await ChatUpload.lock_claim(other, upload["id"], upload["claimed_at"])
+                with get_s3_client() as s3, pytest.raises(RuntimeError, match="outside a transaction"):
+                    await process_uploads(niquests.AsyncSession(), slow, s3)
+            assert await ChatUpload.fail_abandoned(other) == [upload["id"]]
+        finally:
+            await slow.close()
+            await other.close()
+
+    loop.run_until_complete(run())
+
+
+@pytest.mark.parametrize(
+    "error_counts,expected",
+    [
+        pytest.param((0, 0), [0, 1], id="new-ones-run-together"),
+        pytest.param((1, 0), [0], id="new-one-waits-for-the-retry"),
+        pytest.param((0, 1), [0], id="retry-waits-for-the-new-one"),
+        pytest.param((1, 1), [0], id="retries-one-at-a-time"),
+    ],
+)
+def test_failed_upload_is_retried_alone(engine, two_uploads, loop, error_counts, expected):
+    from polarsen.db.chat import ChatUpload
+
+    with engine.cursor() as cur:
+        for upload, error_count in zip(two_uploads, error_counts):
+            cur.execute("UPDATE general.chat_uploads SET error_count = %s WHERE id = %s", (error_count, upload["id"]))
+    engine.commit()
+
+    async def run():
+        conns = [await asyncpg.connect(PG_URL) for _ in range(2)]
+        try:
+            return await asyncio.gather(*(ChatUpload.claim(conn, max_retries=2) for conn in conns))
+        finally:
+            for conn in conns:
+                await conn.close()
+
+    claimed = [r["id"] for r in loop.run_until_complete(run()) if r is not None]
+    assert sorted(claimed) == sorted(two_uploads[i]["id"] for i in expected)
