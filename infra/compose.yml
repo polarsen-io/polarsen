@@ -3,15 +3,14 @@ name: polarsen-dev
 
 volumes:
   db-data:
-    name: polarsen_db_dev
+    name: polarsen_db_dev_19  # one volume per major version
   s3-data:
     name: polarsen_s3_dev
 
 
 services:
   db:
-#    image: pgvector/pgvector:pg16
-    image: rg.fr-par.scw.cloud/polarsen/postgres-dev:18@sha256:9b43b082f98a04bdb3c1d7fdf6fd3a23f5dce60591d2e2c710fb50950f928d3c
+    image: rg.fr-par.scw.cloud/polarsen/postgres-dev:19@sha256:16d85a13201dbf5828289203559775491fa1c86352c750692998baa0de8113f2
     restart: unless-stopped
     ports:
       - "127.0.0.1:5432:5432"
