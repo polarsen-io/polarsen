@@ -4,7 +4,7 @@ from typing import LiteralString, cast
 
 from cryptography.fernet import Fernet
 import pytest
-from tracktolib.pg_sync import fetch_one, insert_many
+from tracktolib.pg_sync import fetch_all, fetch_one, insert_many
 
 from polarsen.cli.db import rotate_user_api_keys
 from polarsen.db.crypto import ENC_PREFIX, decrypt_secret, encrypt_secret, is_encrypted
@@ -264,7 +264,7 @@ class TestUsers:
         # Simulate bot shutdown User.save_all_users() flushing meta without api_keys
         bulk = client.post(
             "/users/bulk",
-            json=[{"telegram_id": user["telegram_id"], "meta": {"selected_model": "gpt-4.1"}}],
+            json=[{"telegram_id": user["telegram_id"], "meta": {"selected_model": "gpt-6-luna"}}],
         )
         assert bulk.status_code == HTTPStatus.OK, bulk.text
 
@@ -274,6 +274,30 @@ class TestUsers:
         assert client.delete(f"/users/{user['id']}/keys/openai").status_code == HTTPStatus.OK
         fetched_after = client.get("/users", params={"telegram_id": user["telegram_id"]}).json()
         assert fetched_after["api_keys"] == {"mistral": "sk-mistral-1"}
+
+    @pytest.mark.parametrize(
+        "meta,owned,expected",
+        [
+            pytest.param({"status": "failed", "attempts": 5, "retry_after": None}, True, {}, id="failed"),
+            pytest.param(
+                {"status": "error", "attempts": 2, "retry_after": "2099-01-01T00:00:00Z"}, True, {}, id="backed-off"
+            ),
+            pytest.param({"status": "done"}, True, {"status": "done"}, id="done"),
+            pytest.param({"status": "processing", "attempts": 4}, True, {"status": "processing"}, id="last-attempt"),
+            pytest.param({"status": "failed"}, False, {"status": "failed"}, id="other-owner"),
+        ],
+    )
+    def test_saving_key_requeues_failed_chats(self, client, engine, meta, owned, expected):
+        from tests.data.db import gen_chat
+
+        user, other = gen_user(telegram_id="user-retry"), gen_user(telegram_id="user-other")
+        with engine.cursor() as cur:
+            insert_many(cur, "general.users", [user, other])
+            insert_many(cur, "general.chats", [gen_chat(created_by=(user if owned else other)["id"], meta=meta)])
+        engine.commit()
+
+        assert client.put(f"/users/{user['id']}/keys/openai", json={"api_key": "sk-1"}).status_code == HTTPStatus.OK
+        assert [c["meta"] for c in fetch_all(engine, "SELECT meta FROM general.chats")] == [expected]
 
     def test_ask_resolves_live_key_after_rotation_and_deletion(self, client, engine, monkeypatch):
         """Server-side key lookup honors rotation and blocks asks immediately after key deletion."""
@@ -298,7 +322,7 @@ class TestUsers:
 
         monkeypatch.setattr("polarsen.api.main.ChatSession.get_session", _fake_get_session)
 
-        params = {"question": "hi", "user_id": user["id"], "model": "gpt-4.1"}
+        params = {"question": "hi", "user_id": user["id"], "model": "gpt-6-luna"}
         assert client.get(f"/chats/{chat['id']}/ask", params=params).status_code == HTTPStatus.BAD_REQUEST
 
         assert client.put(f"/users/{user['id']}/keys/openai", json={"api_key": "sk-v1"}).status_code == HTTPStatus.OK

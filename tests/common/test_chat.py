@@ -12,7 +12,7 @@ import pytest
 
 from polarsen.ai.conversations.v2 import ConversationSegResult
 from polarsen.bot import data as bot_data
-from polarsen.common.chat import ChatSession, fmt_context_message
+from polarsen.common.chat import DEFAULT_ASK_MODEL, ChatSession, fmt_context_message
 from polarsen.common.models import mistral
 from polarsen.common.models.utils import JsonResponseError, parse_json_response
 from polarsen.common.search import CloseEmbedding
@@ -46,7 +46,7 @@ def test_fmt_context_message(message: str, user: str, expected_message: str, exp
 
 
 @pytest.mark.parametrize(
-    "model_name,expected_cls,expected_model,expected_thinking,expected_header,forbidden_header",
+    "model_name,expected_cls,expected_model,expected_thinking,expected_header,forbidden_header,expected_sampling",
     [
         pytest.param(
             "mistral-medium-latest",
@@ -55,42 +55,57 @@ def test_fmt_context_message(message: str, user: str, expected_message: str, exp
             None,
             ("Authorization", "Bearer provider-key"),
             "x-goog-api-key",
+            (0.2, None),
             id="mistral",
         ),
         pytest.param(
-            "gemini-2.5-flash",
+            "gemini-3.1-flash-lite",
             GeminiClient,
-            "gemini-2.5-flash",
+            "gemini-3.1-flash-lite",
             {"thinkingBudget": 0},
             ("x-goog-api-key", "provider-key"),
             "Authorization",
+            (0.2, None),
             id="gemini",
         ),
         pytest.param(
-            "gemini-2.5-flash (thinking)",
+            "gemini-3.1-flash-lite (thinking)",
             GeminiClient,
-            "gemini-2.5-flash",
+            "gemini-3.1-flash-lite",
             None,
             ("x-goog-api-key", "provider-key"),
             "Authorization",
+            (0.2, None),
             id="gemini-thinking",
         ),
         pytest.param(
-            "gpt-4.1",
+            DEFAULT_ASK_MODEL,
             OpenAIClient,
-            "gpt-4.1",
+            DEFAULT_ASK_MODEL,
             None,
             ("Authorization", "Bearer provider-key"),
             "x-goog-api-key",
-            id="openai",
+            (1.0, {"reasoning_effort": "none"}),
+            id="openai-default",
         ),
         pytest.param(
-            "grok-3-mini",
-            GrokClient,
-            "grok-3-mini",
+            f"{DEFAULT_ASK_MODEL} (thinking)",
+            OpenAIClient,
+            DEFAULT_ASK_MODEL,
             None,
             ("Authorization", "Bearer provider-key"),
             "x-goog-api-key",
+            (1.0, None),
+            id="openai-thinking",
+        ),
+        pytest.param(
+            "grok-4.3",
+            GrokClient,
+            "grok-4.3",
+            None,
+            ("Authorization", "Bearer provider-key"),
+            "x-goog-api-key",
+            (0.2, {"reasoning_effort": "none"}),
             id="grok",
         ),
         pytest.param(
@@ -100,6 +115,7 @@ def test_fmt_context_message(message: str, user: str, expected_message: str, exp
             None,
             ("Authorization", "Bearer provider-key"),
             "x-goog-api-key",
+            (0.2, None),
             id="self-hosted",
         ),
     ],
@@ -112,6 +128,7 @@ def test_ask_rag_all_providers(
     expected_thinking: dict[str, int] | None,
     expected_header: tuple[str, str],
     forbidden_header: str,
+    expected_sampling: tuple[float, dict[str, str] | None],
 ):
     """All providers route through padwan-ai clients with redirects disabled and scoped auth headers."""
     fake_results: list[CloseEmbedding] = [
@@ -132,6 +149,7 @@ def test_ask_rag_all_providers(
     async def fake_complete_chat(self: LLMClientBase, messages, **_kwargs):
         seen["cls"] = type(self)
         seen["model"] = self.model
+        seen["sampling"] = (self.temperature, _kwargs.get("extra_params"))
         seen["max_redirects"] = self.session.max_redirects
         seen["headers"] = {k: v for k, v in self.session.headers.items() if k in ("Authorization", "x-goog-api-key")}
         if isinstance(self, GeminiClient):
@@ -155,6 +173,7 @@ def test_ask_rag_all_providers(
     assert debug["results"] == fake_results
     assert seen["cls"] is expected_cls
     assert seen["model"] == expected_model
+    assert seen["sampling"] == expected_sampling
     assert seen["max_redirects"] == 0
     headers = cast(dict[str, str], seen["headers"])
     assert headers.get(expected_header[0]) == expected_header[1]
@@ -211,7 +230,7 @@ def test_bot_fetch_user_handles_null_json(monkeypatch: pytest.MonkeyPatch, body:
 @pytest.mark.parametrize(
     "model_name,api_key,scaleway_env,padwan_env,ctx",
     [
-        pytest.param("gpt-4.1", "", None, None, pytest.raises(ValueError, match="empty"), id="empty-caller-key"),
+        pytest.param("gpt-6-luna", "", None, None, pytest.raises(ValueError, match="empty"), id="empty-caller-key"),
         pytest.param(
             "Qwen/Qwen3-32B",
             None,
@@ -243,7 +262,7 @@ def test_create_llm_client_credential_guards(
 
 def test_conflicting_model_and_agent_raises():
     with pytest.raises(ValueError, match="Conflicting sources"):
-        get_source_from_model(model_name="gemini-2.5-flash", agent_name="discussion")
+        get_source_from_model(model_name="gemini-3.1-flash-lite", agent_name="discussion")
 
 
 def test_chat_session_rejects_null_completion(monkeypatch: pytest.MonkeyPatch):
@@ -251,7 +270,7 @@ def test_chat_session_rejects_null_completion(monkeypatch: pytest.MonkeyPatch):
         return {"content": None, "finish_reason": "content_filter"}, {"total": 5, "input": 5, "output": 0}
 
     monkeypatch.setattr(OpenAIClient, "complete_chat", fake_complete_chat)
-    session = ChatSession.get_session("gpt-4.1", rag_api_key="rag", api_key="key")
+    session = ChatSession.get_session("gpt-6-luna", rag_api_key="rag", api_key="key")
     with pytest.raises(ValueError, match="Empty response"):
         asyncio.run(session.ask([{"role": "user", "content": "hi"}]))
     assert session.messages == []

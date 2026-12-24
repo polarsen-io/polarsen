@@ -367,7 +367,7 @@ def test_mcp_tools_list_and_happy_paths(client, mcp_env, fake_embed, monkeypatch
             "method": "tools/call",
             "params": {
                 "name": "ask_chat",
-                "arguments": {"chat_id": mcp_env["chat_a"]["id"], "question": "hello", "model": "gpt-4.1"},
+                "arguments": {"chat_id": mcp_env["chat_a"]["id"], "question": "hello"},
             },
         },
         extra_headers={"MCP-Protocol-Version": MCP_PROTOCOL_VERSION},
@@ -450,11 +450,11 @@ _OTHER_BAD_REQUEST = {"error": {"message": "Invalid argument", "details": [{"rea
     "model,failing_call,status_code,error_body,rejected_by",
     [
         pytest.param(None, "embeddings", 401, _UNAUTHORIZED, "mistral", id="search-mistral-401"),
-        pytest.param("gpt-4.1", "embeddings", 401, _UNAUTHORIZED, "mistral", id="ask-embedding-401"),
-        pytest.param("gpt-4.1", "completion", 401, _UNAUTHORIZED, "openai", id="ask-openai-401"),
-        pytest.param("gemini-2.5-flash", "completion", 400, _GEMINI_BAD_KEY, "gemini", id="ask-gemini-400"),
-        pytest.param("grok-4", "completion", 400, _GROK_BAD_KEY, "grok", id="ask-grok-400"),
-        pytest.param("gemini-2.5-flash", "completion", 400, _OTHER_BAD_REQUEST, None, id="ask-other-400"),
+        pytest.param("gpt-6-luna", "embeddings", 401, _UNAUTHORIZED, "mistral", id="ask-embedding-401"),
+        pytest.param("gpt-6-luna", "completion", 401, _UNAUTHORIZED, "openai", id="ask-openai-401"),
+        pytest.param("gemini-3.1-flash-lite", "completion", 400, _GEMINI_BAD_KEY, "gemini", id="ask-gemini-400"),
+        pytest.param("grok-4.3", "completion", 400, _GROK_BAD_KEY, "grok", id="ask-grok-400"),
+        pytest.param("gemini-3.1-flash-lite", "completion", 400, _OTHER_BAD_REQUEST, None, id="ask-other-400"),
         pytest.param(None, "embeddings", 500, {"message": "boom"}, None, id="search-mistral-500"),
     ],
 )

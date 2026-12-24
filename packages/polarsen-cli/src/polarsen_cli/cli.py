@@ -7,7 +7,7 @@ from piou import Cli, CommandGroup, Option
 
 from polarsen_cli import __version__
 from polarsen_cli.auth import StoredToken, clear_token, load_token, save_token
-from polarsen_cli.client import PolarsenAPIError, PolarsenClient
+from polarsen_cli.client import DEFAULT_ASK_MODEL, PolarsenAPIError, PolarsenClient
 from polarsen_cli.config import resolve_base_url
 from polarsen_cli.mcp_bridge import run_stdio_bridge
 from polarsen_cli.models import AISource, TokenScope
@@ -194,7 +194,7 @@ def _search(
 def _ask(
     chat_id: int = Option(..., help="Chat archive ID"),
     question: str = Option(..., help="Question to ask"),
-    model: str = Option("gpt-4.1", "--model", help="AI model name"),
+    model: str = Option(DEFAULT_ASK_MODEL, "--model", help="AI model name"),
     limit: int = Option(5, "--limit", help="Number of context groups (1-10)"),
     base_url: str | None = Option(None, "--base-url", help="Polarsen API base URL"),
     pretty: bool = Option(False, "--pretty", help="Pretty-print JSON output"),

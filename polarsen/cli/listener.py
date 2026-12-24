@@ -1,4 +1,6 @@
 import asyncio
+from collections.abc import Sequence
+import contextlib
 from pathlib import Path
 from typing import TypedDict, cast
 import os
@@ -64,6 +66,7 @@ async def process_chat_worker(
 class PendingChat(TypedDict):
     id: int
     created_by: int | None
+    source: AISource
     api_key: str | None
     user_id: int
 
@@ -86,39 +89,59 @@ def _redact_secret(message: str, secret: str | None) -> str:
     return message
 
 
+def _pick_source(
+    keyed: Sequence[AISource], sources: Sequence[AISource], selected_model: str | None, attempts: int
+) -> AISource:
+    """Rank `keyed` sources, the selected model's first, and move to the next one after each failed attempt."""
+    ranked = [source for source in sources if source in keyed]
+    if not ranked:
+        return sources[0]
+    if selected_model:
+        with contextlib.suppress(ValueError):
+            selected = get_source_from_model(selected_model)
+            ranked.sort(key=lambda source: source != selected)
+    return ranked[attempts % len(ranked)]
+
+
 async def _get_chats_not_grouped(
-    conn: asyncpg.Connection, source: AISource, limit: int = 1, only_with_keys: bool = True
+    conn: asyncpg.Connection, sources: Sequence[AISource], limit: int = 1, only_with_keys: bool = True
 ) -> list[PendingChat]:
-    """
-    Get chats that are not yet grouped - with status not in ('processing', 'done', 'error') - and lock them.
-    If only_with_keys is True, only return chats where the user has a non-blank API key for the given source.
-    """
+    """Lock chats awaiting grouping, with a source among `sources` and its key; `only_with_keys` skips keyless owners."""
     records = await conn.fetch(
         """
-        SELECT mg.id, mg.created_by, NULLIF(BTRIM(u.api_keys ->> $2), '') AS api_key, u.id AS user_id
+        SELECT mg.id, mg.created_by, u.id AS user_id, u.meta ->> 'selected_model' AS selected_model, k.api_keys,
+               COALESCE((mg.meta ->> 'attempts')::int, 0) AS attempts
         FROM general.chats mg
                  LEFT JOIN general.users u ON u.id = mg.created_by
+                 CROSS JOIN LATERAL (SELECT jsonb_object_agg(source, BTRIM(u.api_keys ->> source)) AS api_keys
+                                     FROM unnest($2::text[]) AS source
+                                     WHERE NULLIF(BTRIM(u.api_keys ->> source), '') IS NOT NULL) k
         WHERE NOT mg.quarantined
           AND (mg.meta ->> 'status' IS NULL OR mg.meta ->> 'status' NOT IN ('processing', 'done', 'failed'))
           AND COALESCE((mg.meta ->> 'retry_after')::timestamptz, '-infinity') <= now()
-          AND CASE WHEN $3 THEN NULLIF(BTRIM(u.api_keys ->> $2), '') IS NOT NULL ELSE TRUE END
+          AND CASE WHEN $3 THEN k.api_keys IS NOT NULL ELSE TRUE END
         ORDER BY mg.id
             FOR UPDATE OF mg SKIP LOCKED
         LIMIT $1
         """,
         limit,
-        source,
+        list(sources),
         only_with_keys,
     )
-    return [
-        {
-            "id": r["id"],
-            "created_by": r["created_by"],
-            "api_key": r["api_key"],
-            "user_id": r["user_id"],
-        }
-        for r in records
-    ]
+    chats: list[PendingChat] = []
+    for r in records:
+        api_keys: dict[AISource, str] = r["api_keys"] or {}
+        source = _pick_source(tuple(api_keys), sources, r["selected_model"], r["attempts"])
+        chats.append(
+            {
+                "id": r["id"],
+                "created_by": r["created_by"],
+                "source": source,
+                "api_key": api_keys.get(source),
+                "user_id": r["user_id"],
+            }
+        )
+    return chats
 
 
 async def process_chat_groups_worker(
@@ -136,11 +159,18 @@ async def process_chat_groups_worker(
     This will run indefinitely (unless `run_forever` is False), processing `limit` chats at a time.
     If no chats are found, it will sleep for `sleep_no_data` seconds.
     Chats being processed will be marked as 'processing' to avoid double processing by other worker.
-    When `only_with_keys` is True, only chats where the user has an API key for the model source will be processed.
+    When `only_with_keys` is True, only chats where the user has an API key for a usable source will be processed.
     This is useful when no global API key is set.
     """
     worker_log = WorkerLoggerAdapter(logs, {"worker_id": worker_id, "worker_type": "ChatGroupWorker"})
-    _source = get_source_from_model(model_name=params.get("model_name"), agent_name=params.get("agent_name"))
+    _model_name, _agent_name = params.get("model_name"), params.get("agent_name")
+    # Otherwise each chat gets the default model of a source its owner has a key for
+    _fixed_model = bool(_model_name or _agent_name)
+    _sources: tuple[AISource, ...] = (
+        (get_source_from_model(model_name=_model_name, agent_name=_agent_name),)
+        if _fixed_model
+        else tuple(v2.SEGMENTATION_MODELS)
+    )
     async with pool.acquire() as proxy:
         # asyncpg 0.32 types acquire() as a PoolConnectionProxy
         conn = cast(asyncpg.Connection, proxy)
@@ -151,7 +181,7 @@ async def process_chat_groups_worker(
                 HEALTH_FILE.touch()
                 async with conn.transaction():
                     _chats = await _get_chats_not_grouped(
-                        conn, source=_source, limit=limit, only_with_keys=only_with_keys
+                        conn, sources=_sources, limit=limit, only_with_keys=only_with_keys
                     )
                     if not _chats:
                         worker_log.debug("No chats to process, sleeping...")
@@ -165,7 +195,10 @@ async def process_chat_groups_worker(
                 for _chat in _chats:
                     _chat_id = _chat["id"]
                     _api_key: str | None = None
-                    worker_log.debug(f"Processing chat {_chat_id}")
+                    _params: v2.ParamsV2 = (
+                        params if _fixed_model else {**params, "model_name": v2.SEGMENTATION_MODELS[_chat["source"]]}
+                    )
+                    worker_log.debug(f"Processing chat {_chat_id} with {_params.get('model_name')!r}")
                     try:
                         _api_key = decrypt_secret(_chat["api_key"]) if _chat["api_key"] else None
                         await v2.run_group_messages(
@@ -175,7 +208,7 @@ async def process_chat_groups_worker(
                             api_key=_api_key,
                             user_id=_chat["user_id"],
                             timeout=timeout,
-                            **params,
+                            **_params,
                         )
                     except Exception as e:
                         safe_err = _redact_secret(str(e) or type(e).__name__, _api_key)

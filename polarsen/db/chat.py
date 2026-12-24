@@ -159,6 +159,7 @@ class DbChat(TableID):
                 SELECT id, COALESCE((meta ->> 'attempts')::int, 0) + 1 AS attempts
                 FROM general.chats
                 WHERE id = ANY($1)
+                    FOR UPDATE
             )
             UPDATE general.chats c
             SET meta = COALESCE(c.meta, '{}') || jsonb_build_object(
@@ -195,6 +196,20 @@ class DbChat(TableID):
             WHERE id = ANY($1)
             """,
             chat_ids,
+        )
+
+    @staticmethod
+    async def retry_failed(conn: asyncpg.Connection, created_by: int) -> None:
+        """Requeue an owner's failed or backed-off chats, renewing the retry budget of running ones too."""
+        await conn.execute(
+            """
+            UPDATE general.chats
+            SET meta = CASE WHEN meta ->> 'status' = 'processing' THEN meta ELSE meta - 'status' END
+                           - 'attempts' - 'retry_after'
+            WHERE created_by = $1
+              AND meta ->> 'status' IN ('failed', 'error', 'processing')
+            """,
+            created_by,
         )
 
     @staticmethod

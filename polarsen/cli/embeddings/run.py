@@ -40,7 +40,9 @@ async def run_gen_discussions(
     pg_url=Derived(get_pg_url),
     force: bool = Option(False, "--force", help="Force reprocessing"),
     show_progress: bool = Option(False, "--progress", help="Show progress bar"),
-    lang: str = Option("french", "--lang", help="Lang to use for summaries / titles"),
+    lang: str | None = Option(
+        None, "--lang", help="Lang to use for summaries / titles (default: the messages' main language)"
+    ),
     chat_id: int = Option(..., "--chat-id", help="Chat ID to process"),
     # Only v2
     model_name: str = Option(v2.SEGMENTATION_MODEL, "--model", help="Model to use for the segmentation"),

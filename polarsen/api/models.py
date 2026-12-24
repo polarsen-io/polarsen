@@ -121,9 +121,92 @@ ChatType = Literal["telegram"]
 
 _NON_CHAT_TOKENS: tuple[str, ...] = ("transcribe", "nano-banana", "-ocr", "-moderation", "-fim-", "code-agent")
 
+# Shut down, closed to new users or shutting down before 2027-02-01 (provider pages, 2026-12-24)
+_RETIRED_MODELS: dict[AISource, frozenset[str]] = {
+    "gemini": frozenset(
+        {
+            "gemini-2.5-flash",
+            "gemini-2.5-flash-lite",
+            "gemini-2.5-pro",
+            "gemini-3-pro-preview",
+            "gemini-3.1-flash-lite-preview",
+            "gemini-4-argon",
+            "gemini-omni-1.1-flash",
+            "gemini-omni-flash-preview",
+        }
+    ),
+    "openai": frozenset(
+        {
+            "gpt-4",
+            "gpt-4-turbo",
+            "gpt-4.1",
+            "gpt-4.1-mini",
+            "gpt-4.1-nano",
+            "gpt-4o",
+            "gpt-4o-mini",
+            "gpt-5",
+            "gpt-5-mini",
+            "gpt-5-nano",
+            "gpt-5.1-codex",
+            "o1",
+            "o1-mini",
+            "o1-preview",
+            "o3",
+            "o3-mini",
+            "o4-mini",
+        }
+    ),
+    "mistral": frozenset(
+        {
+            "codestral-latest",
+            "devstral-latest",
+            "devstral-medium-latest",
+            "devstral-small-latest",
+            "glm-5-2",
+            "labs-leanstral-1-5",
+            "magistral-medium-latest",
+            "magistral-small-latest",
+            "mistral-saba-latest",
+            "open-mistral-nemo",
+            "pixtral-large-latest",
+            "zai-glm-5-2",
+        }
+    ),
+    # xAI no longer lists the grok-3 and grok-4 families
+    "grok": frozenset(
+        {
+            "grok-3",
+            "grok-3-fast",
+            "grok-3-fast-latest",
+            "grok-3-latest",
+            "grok-3-mini",
+            "grok-3-mini-fast",
+            "grok-3-mini-fast-high",
+            "grok-3-mini-fast-latest",
+            "grok-3-mini-high",
+            "grok-3-mini-latest",
+            "grok-4",
+            "grok-4-fast",
+            "grok-4-fast-non-reasoning",
+            "grok-4-fast-non-reasoning-latest",
+            "grok-4-fast-reasoning",
+            "grok-4-fast-reasoning-latest",
+            "grok-4-latest",
+            "grok-4-1-fast",
+            "grok-4-1-fast-non-reasoning",
+            "grok-4-1-fast-non-reasoning-latest",
+            "grok-4-1-fast-reasoning",
+            "grok-4-1-fast-reasoning-latest",
+            "grok-build-0.1",
+            "grok-code-fast",
+            "grok-code-fast-1",
+        }
+    ),
+}
+
 
 def _chat_models(source: AISource, names: Iterable[str], deprecated: Iterable[str]) -> list[AIModel]:
-    excluded = set(deprecated)
+    excluded = _RETIRED_MODELS[source].union(deprecated)
     return [
         AIModel(source=source, name=name)
         for name in sorted(names)

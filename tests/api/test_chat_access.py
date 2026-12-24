@@ -87,7 +87,7 @@ def test_ask_chat_access(client, chat_access, monkeypatch, actor, target, expect
             "api_key": "test-key",
             "question": "What happened?",
             "user_id": users[actor]["id"],
-            "model": "gpt-4.1",
+            "model": "gpt-6-luna",
         },
     )
     assert resp.status_code == expected_status, resp.text

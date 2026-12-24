@@ -6,7 +6,7 @@ import asyncpg
 from tracktolib.pg import insert_returning
 
 from polarsen.common.utils import AISource
-from polarsen.db.chat import check_access_to_chat as check_access_to_chat
+from polarsen.db.chat import DbChat, check_access_to_chat as check_access_to_chat
 from polarsen.db.crypto import decrypt_secret, encrypt_api_keys, encrypt_secret
 from polarsen.logs import logs
 
@@ -94,23 +94,27 @@ class User:
 
     @staticmethod
     async def set_api_key(conn: asyncpg.Connection, user_id: int, source: AISource, raw_key: str) -> bool:
-        """Atomically encrypt and store one provider API key without touching other providers."""
+        """Atomically store one encrypted provider key and requeue the user's failed chats."""
         stripped = raw_key.strip()
         if not stripped:
             raise ValueError("API key must not be empty")
         encrypted = encrypt_secret(stripped)
-        row = await conn.fetchrow(
-            """
-            UPDATE general.users
-            SET api_keys = COALESCE(api_keys, '{}'::jsonb) || jsonb_build_object($2::text, $3::text)
-            WHERE id = $1
-            RETURNING id
-            """,
-            user_id,
-            source,
-            encrypted,
-        )
-        return row is not None
+        async with conn.transaction():
+            row = await conn.fetchrow(
+                """
+                UPDATE general.users
+                SET api_keys = COALESCE(api_keys, '{}'::jsonb) || jsonb_build_object($2::text, $3::text)
+                WHERE id = $1
+                RETURNING id
+                """,
+                user_id,
+                source,
+                encrypted,
+            )
+            if row is None:
+                return False
+            await DbChat.retry_failed(conn, created_by=user_id)
+        return True
 
     @staticmethod
     async def delete_api_key(conn: asyncpg.Connection, user_id: int, source: AISource) -> bool:
