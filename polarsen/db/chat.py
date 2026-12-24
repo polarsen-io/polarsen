@@ -45,6 +45,8 @@ CHAT_SOURCE_MAPPING = {
     "telegram": 0,
 }
 
+DELETED_CHAT_NAME = "Deleted account"
+
 
 @dataclass
 class DBChatUser(TableID):
@@ -66,7 +68,11 @@ class DBChatUser(TableID):
             conn,
             "general.chat_users",
             [m.data for m in users],
-            on_conflict=PGConflictQuery(keys=["chat_id", "chat_source_id", "internal_code"]),
+            # A re-export after account deletion must not erase the known name
+            on_conflict=PGConflictQuery(
+                query="ON CONFLICT (chat_id, chat_source_id, internal_code) DO UPDATE "
+                "SET username = COALESCE(NULLIF(EXCLUDED.username, ''), t.username)"
+            ),
         )
 
     @staticmethod
@@ -103,7 +109,10 @@ class DbChat(TableID):
             conn,
             "general.chats",
             [m.data for m in chats],
-            on_conflict=PGConflictQuery(keys=["created_by", "chat_type_id", "internal_code"], where="NOT quarantined"),
+            on_conflict=PGConflictQuery(
+                query="ON CONFLICT (created_by, chat_type_id, internal_code) WHERE NOT quarantined DO UPDATE "
+                f"SET name = COALESCE(NULLIF(EXCLUDED.name, '{DELETED_CHAT_NAME}'), t.name)"
+            ),
         )
 
     @staticmethod
@@ -311,11 +320,11 @@ def _fmt_text(text: str | dict | list[str | dict]) -> str:
         return " ".join([_fmt_text(t) for t in text])
 
     if not isinstance(text, dict):
-        raise ValueError(f"Invalid text format: {text}")
+        raise ValueError(f"Invalid text format: {type(text).__name__}")
 
     _text = text.get("text")
     if not isinstance(_text, str):
-        raise ValueError(f"Invalid text format: {_text}")
+        raise ValueError(f"Invalid text format: {type(_text).__name__}")
     return _text
 
 
@@ -337,7 +346,8 @@ class TelegramMessage:
 
     @classmethod
     def load(cls, chat_id: int, msg: dict):
-        if msg.get("action") is not None:
+        # Telegram omits from_id only when there is no sender to attribute
+        if msg.get("action") is not None or msg.get("from_id") is None:
             return
 
         try:
@@ -351,15 +361,13 @@ class TelegramMessage:
                 message_type=msg["type"],
                 message_date=dt.datetime.fromisoformat(msg["date"]),
                 from_user_id=msg["from_id"],
-                from_user=msg["from"],
+                from_user=msg.get("from") or "",  # null for deleted accounts
                 text=_text,
                 text_entities=[TelegramTextEntity(**te) for te in msg["text_entities"]],
                 reply_to_message_id=msg.get("reply_to_message_id"),
             )
         except (KeyError, TypeError) as e:
-            import pprint
-
-            pprint.pprint(msg)
+            logs.error(f"Invalid Telegram message id={msg.get('id')}: {type(e).__name__}")
             raise e
 
     def to_db_message(self, chat_id: int, chat_user_id: int, reply_to_chat_id: int | None = None) -> DBChatMessage:
@@ -398,7 +406,8 @@ class TelegramGroup:
     def load(cls, group: dict, *, show_progress: bool = False):
         messages = []
         nb_skipped = 0
-        for msg in track(group.pop("messages"), disable=not show_progress):
+        raw_messages = group.pop("messages")
+        for msg in track(raw_messages, disable=not show_progress):
             _msg = TelegramMessage.load(chat_id=msg["id"], msg=msg)
             if _msg is not None:
                 messages.append(_msg)
@@ -407,13 +416,18 @@ class TelegramGroup:
 
         if nb_skipped > 0:
             logs.warning(f"Skipped {nb_skipped} messages")
+        if not messages and any(m.get("action") is None and m.get("from_id") is None for m in raw_messages):
+            raise ValueError("Telegram export has no message with a sender")
 
         try:
-            return cls(name=group["name"], group_type=group["type"], group_id=group["id"], messages=messages)
+            return cls(
+                name=group["name"] or DELETED_CHAT_NAME,
+                group_type=group["type"],
+                group_id=group["id"],
+                messages=messages,
+            )
         except KeyError as e:
-            import pprint
-
-            pprint.pprint(group)
+            logs.error(f"Invalid Telegram export: missing {e}")
             raise e
 
     def to_db_chat(self, created_by: int) -> DbChat:
@@ -432,7 +446,10 @@ class TelegramGroup:
         chat_ids = await DbChat.get_ids(conn, [db_chat.internal_code], created_by=created_by, chat_type_id=source_id)
         chat_id = chat_ids[str(self.group_id)]
 
-        chat_users = {m.from_user_id: m.to_db_user(chat_id=chat_id) for m in self.messages if m is not None}
+        chat_users: dict[int, DBChatUser] = {}
+        for m in self.messages:
+            if m is not None and (m.from_user or m.from_user_id not in chat_users):
+                chat_users[m.from_user_id] = m.to_db_user(chat_id=chat_id)
         if chat_users:
             logs.info(f"Saving {len(chat_users)} chat users")
             await DBChatUser.bulk_save(conn, list(chat_users.values()))

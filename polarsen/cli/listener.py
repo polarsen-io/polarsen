@@ -17,6 +17,7 @@ from polarsen.ai.embeddings import DEFAULT_EMBEDDING_MODEL, EmbeddingGroup, gen_
 from polarsen.common.utils import get_source_from_model, AISource
 from polarsen.db import DbChat, MessageGroup, MistralGroupEmbeddings
 from polarsen.db.crypto import decrypt_secret
+from polarsen.db.utils import error_text
 from polarsen.logs import logs, WorkerLoggerAdapter
 from .ingest import process_uploads
 
@@ -211,7 +212,7 @@ async def process_chat_groups_worker(
                             **_params,
                         )
                     except Exception as e:
-                        safe_err = _redact_secret(str(e) or type(e).__name__, _api_key)
+                        safe_err = _redact_secret(error_text(e), _api_key)
                         worker_log.error(f"Error processing chat {_chat_id}: {safe_err}")
                         _results = await DbChat.set_processing_error(
                             conn,
@@ -315,7 +316,7 @@ async def process_embeddings_worker(
                         failed_group_ids=failed_group_ids,
                     )
                 except Exception as e:
-                    safe_err = _redact_secret(str(e) or type(e).__name__, env.MISTRAL_API_KEY)
+                    safe_err = _redact_secret(error_text(e), env.MISTRAL_API_KEY)
                     worker_log.error(f"Error processing {len(_groups)} groups: {safe_err}")
                     # Keep already-embedded groups marked done, charge only the failing user's groups,
                     # and reset subsequent users' untouched groups so they keep their retry budget.

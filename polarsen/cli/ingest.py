@@ -9,6 +9,7 @@ from rich.progress import track
 
 from polarsen import env
 from polarsen.db import ChatUpload, TelegramGroup
+from polarsen.db.utils import error_text
 from polarsen.logs import logs
 from polarsen.s3_utils import s3_get_object
 
@@ -105,7 +106,7 @@ async def process_uploads(
                     raise ValueError(f"Unsupported chat source {chat_source!r}")
             chat_ids.append(chat_id)
         except Exception as e:
-            safe_err = _redact_urls(str(e) or type(e).__name__)
+            safe_err = _redact_urls(error_text(e))
             _logs.error(f"Failed to process chat upload {upload_id} ({file_path!r}): {safe_err}")
             error_count = await ChatUpload.mark_error(conn, upload_id=upload_id)
             if error_count >= _max_retries:

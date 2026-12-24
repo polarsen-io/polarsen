@@ -1,7 +1,17 @@
 from dataclasses import dataclass, field, asdict
 import datetime as dt
 
-__all__ = ("TableID",)
+import asyncpg
+
+__all__ = ("TableID", "error_text")
+
+
+def error_text(error: Exception) -> str:
+    """Error message for logs, without the row or argument values that asyncpg quotes."""
+    if isinstance(error, asyncpg.DataError):
+        return type(error).__name__
+    text = str(error.args[0]) if isinstance(error, asyncpg.PostgresError) and error.args else str(error)
+    return text or type(error).__name__
 
 
 @dataclass
