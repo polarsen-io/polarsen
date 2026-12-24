@@ -355,7 +355,8 @@ def test_mcp_tools_list_and_happy_paths(client, mcp_env, fake_embed, monkeypatch
 
     class _FakeSession:
         async def ask_rag(self, **_kwargs):
-            return "mcp answer", {"results": []}
+            hit = {"summary": "s", "title": "t", "day": "2026-01-01", "distance": 0.1, "messages": [{"id": 1}]}
+            return "mcp answer", {"results": [hit]}
 
     monkeypatch.setattr("polarsen.api.v1.ChatSession.get_session", lambda **_kwargs: _FakeSession())
     ask_res = _rpc(
@@ -372,7 +373,11 @@ def test_mcp_tools_list_and_happy_paths(client, mcp_env, fake_embed, monkeypatch
         },
         extra_headers={"MCP-Protocol-Version": MCP_PROTOCOL_VERSION},
     ).json()["result"]
-    assert not ask_res.get("isError") and json.loads(ask_res["content"][0]["text"])["response"] == "mcp answer"
+    assert not ask_res.get("isError")
+    answer = json.loads(ask_res["content"][0]["text"])
+    assert answer["response"] == "mcp answer"
+    # Original messages are only exposed by the internal ask endpoint; MCP has no response model to filter them
+    assert set(answer["results"][0]) == {"summary", "title", "day", "distance"}
 
 
 @pytest.mark.parametrize(

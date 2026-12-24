@@ -1,3 +1,4 @@
+import datetime as dt
 import os
 import uuid
 from collections.abc import AsyncIterator
@@ -24,12 +25,12 @@ from .dependencies import connect_pg, get_client, get_conn, get_s3_client, requi
 from .models import (
     AIModel,
     ApiKeyPayload,
-    AskQuestion,
     ChatType,
     ChatUpload,
-    EmbeddingResult,
     MODELS,
     NewUser,
+    SourcedAskQuestion,
+    SourcedEmbeddingResult,
     Status,
     User,
 )
@@ -153,7 +154,7 @@ async def _ask_question(
     model: str,
     api_key: str | None = None,
     conn=Depends(get_conn),
-) -> AskQuestion:
+) -> SourcedAskQuestion:
     """Ask a question regarding a chat, resolving the user's live stored BYOK key when api_key is omitted."""
     if not await check_access_to_chat(conn, chat_id, user_id):
         raise APIException(
@@ -186,16 +187,24 @@ async def _ask_question(
     )
     question_id = await _question.save(conn)
 
-    results: list[EmbeddingResult] = [
+    results: list[SourcedEmbeddingResult] = [
         {
             "summary": result["summary"],
             "title": result["title"],
             "day": result["day"],
             "distance": result["distance"],
+            "messages": [
+                {
+                    "user": msg["user"] or None,
+                    "message": msg["message"],
+                    "sent_at": dt.datetime.fromisoformat(msg["sent_at"]),
+                }
+                for msg in sorted(result["messages"], key=lambda m: (m["sent_at"], m["id"]))
+            ],
         }
         for result in debug["results"]
     ]
-    return AskQuestion(response=resp, results=results, question_id=question_id)
+    return SourcedAskQuestion(response=resp, results=results, question_id=question_id)
 
 
 async def _read_export_body(request: Request, max_bytes: int) -> bytes:

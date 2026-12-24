@@ -27,6 +27,9 @@ __all__ = (
     "EmbeddingResult",
     "MODELS",
     "NewUser",
+    "SourceMessage",
+    "SourcedAskQuestion",
+    "SourcedEmbeddingResult",
     "Status",
     "User",
 )
@@ -104,6 +107,25 @@ class EmbeddingResult(TypedDict):
 class AskQuestion(TypedDict):
     response: Annotated[str, Field(description="Generated RAG answer for the question")]
     results: Annotated[list[EmbeddingResult], Field(description="Retrieved conversation groups used as RAG context")]
+    question_id: Annotated[int, Field(gt=0, description="Identifier of the recorded question row")]
+
+
+class SourceMessage(TypedDict):
+    user: Annotated[str | None, Field(min_length=1, max_length=999, description="Sender name, when the export has one")]
+    message: Annotated[str, Field(max_length=9999, description="Original message text")]
+    sent_at: Annotated[dt.datetime, Field(description="Send time of the original message")]
+
+
+# Internal ask endpoint only: /v1 and MCP keep EmbeddingResult
+class SourcedEmbeddingResult(EmbeddingResult):
+    messages: Annotated[list[SourceMessage], Field(description="Original messages of the group, oldest first")]
+
+
+class SourcedAskQuestion(TypedDict):
+    response: Annotated[str, Field(description="Generated RAG answer for the question")]
+    results: Annotated[
+        list[SourcedEmbeddingResult], Field(max_length=3, description="Conversation groups used as RAG context")
+    ]
     question_id: Annotated[int, Field(gt=0, description="Identifier of the recorded question row")]
 
 
