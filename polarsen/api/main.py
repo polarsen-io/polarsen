@@ -319,10 +319,10 @@ async def _upload_chat(
             try:
                 await s3_delete_object(s3=s3, client=session, bucket=bucket, key=file_path)
             except Exception as e2:
-                logs.warning(f"Failed to delete S3 object {file_path!r}")
+                logs.warning(f"Failed to delete S3 object {file_path.partition('-')[0]!r}")
                 raise e2 from e
             raise e
-    logs.info(f"Uploaded file {filename!r} for user {user_id} to {file_path!r}")
+    logs.info(f"Uploaded file {file_id} for user {user_id}")
 
     return ChatUpload(
         file_id=file_id,

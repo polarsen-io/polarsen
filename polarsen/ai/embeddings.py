@@ -146,5 +146,5 @@ async def gen_embeddings(
     logs.info(f"Found {nb_groups} groups to process")
 
     for i, group in enumerate(track(groups, show_speed=True, disable=not show_progress)):
-        logs.debug(f"Processing group {group['id']} ({group.get('day')}): {group['title']} ({i}/{nb_groups})")
+        logs.debug(f"Processing group {group['id']} ({group.get('day')}) ({i}/{nb_groups})")
         await gen_group_embeddings(conn, model_name=model_name, group=group, user_id=user_id)

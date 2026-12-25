@@ -388,7 +388,7 @@ async def run_group_messages(
             ):
                 valid_ids = [msg_id for msg_id in discussion["ids"] if msg_id not in invalid_ids]
                 if not valid_ids:
-                    logs.warning(f"Skipping discussion {discussion['title']!r} with no valid message IDs")
+                    logs.warning(f"Skipping a discussion of chat {chat_id} with no valid message IDs")
                     continue
                 _group = MessageGroup(
                     chat_id=chat_id,
@@ -405,7 +405,7 @@ async def run_group_messages(
                 )
                 await MessageGroupChat.bulk_save(conn, _group_messages)
                 if len(valid_ids) < NB_MIN_MESSAGES:
-                    logs.warning(f"Discussion {discussion['title']} has less than {NB_MIN_MESSAGES} messages")
+                    logs.warning(f"Discussion {_group_id} has less than {NB_MIN_MESSAGES} messages")
 
         nb_discussions += len(discussions)
         nb_input_tokens += token["input"]

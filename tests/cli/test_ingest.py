@@ -445,6 +445,7 @@ def test_process_uploads_isolates_failures_and_caps_retries(
         "stuck": "TimeoutError",
     }[failure_mode]
     assert expected_log in caplog.text and "xxxx" not in caplog.text
+    assert bad["file_path"] not in caplog.text
 
     uploads = {
         r["id"]: r
