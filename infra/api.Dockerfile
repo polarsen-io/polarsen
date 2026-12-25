@@ -51,4 +51,8 @@ COPY polarsen/ polarsen/
 
 USER user
 
+# Not as root: root repairs a broken urllib3 at startup and hides it, see #95
+RUN python -c "from padwan_ai import GeminiClient, GrokClient, MistralClient, OpenAIClient" && \
+    python -m polarsen --help > /dev/null
+
 ENTRYPOINT ["python", "-m", "polarsen", "api"]
