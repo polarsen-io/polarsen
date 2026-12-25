@@ -76,7 +76,9 @@ async def handle_message(client: TelegramClient, update: TgUpdate) -> None:
     message = update.message
     msg = message.text
 
-    if user.state == UserState.AWAITING_API_KEY and msg in {user.t(key) for key in _MENU_BUTTONS}:
+    # The keyboard keeps the language of the device that sent /start
+    button = i18n.find_key(msg, _MENU_BUTTONS)
+    if user.state == UserState.AWAITING_API_KEY and button is not None:
         user.state = UserState.NORMAL
 
     if user.state == UserState.AWAITING_API_KEY:
@@ -89,15 +91,15 @@ async def handle_message(client: TelegramClient, update: TgUpdate) -> None:
         user.state = UserState.NORMAL
         await client.reply(message, user.t("api_key_saved").format(source=user.selected_model_source.title()))
         return
-    elif msg == user.t("list_chats_btn"):
+    elif button == "list_chats_btn":
         await _reply_chat_list(client, message, user)
-    elif msg == user.t("select_chats_btn"):
+    elif button == "select_chats_btn":
         resp, keyboard = await _select_chat(user)
         await client.reply(message, resp, reply_markup=keyboard)
-    elif msg == user.t("select_ai_btn"):
+    elif button == "select_ai_btn":
         resp, keyboard = await _select_ai(user)
         await client.reply(message, resp, reply_markup=keyboard)
-    elif msg == user.t("ask_question_btn"):
+    elif button == "ask_question_btn":
         if user.selected_chat_id is None:
             await client.reply(message, user.t("no_chat_selected"))
         else:
