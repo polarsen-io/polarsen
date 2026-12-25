@@ -16,12 +16,12 @@ from polarsen.s3_utils import s3_get_object
 # Seconds before a stuck upload counts as failed; the retry of a failed one holds up the queue
 UPLOAD_TIMEOUT = 15 * 60
 
-_QUERY_RE = re.compile(r"\?[^\s'\"]+")
+_URL_RE = re.compile(r"https?://[^\s'\"]+")
 
 
 def _redact_urls(message: str) -> str:
-    """Strip query strings (e.g. presigned S3 signatures) from logged error messages."""
-    return _QUERY_RE.sub("?[REDACTED]", message)
+    """Drop URLs from logged error messages: S3 ones hold a signature and the file name."""
+    return _URL_RE.sub("[URL REDACTED]", message)
 
 
 async def _lock_chat_ingest(conn: asyncpg.Connection, owner_id: int, chat_type_id: int, internal_code: str) -> None:
@@ -53,7 +53,7 @@ async def _process_upload(
                     raise ValueError(f"Unsupported chat source {upload['chat_source']!r}")
                 export = await s3_get_object(s3=s3_client, client=client, bucket=bucket, key=file_path)
                 if export is None:
-                    raise FileNotFoundError(f"Failed to fetch file {file_path!r} from S3 for chat upload {upload_id}")
+                    raise FileNotFoundError(f"Failed to fetch the file of chat upload {upload_id} from S3")
                 group = TelegramGroup.load(export)
                 del export  # as large as the parsed messages
                 await _lock_chat_ingest(conn, upload["uploaded_by"], upload["chat_type_id"], str(group.group_id))
@@ -62,7 +62,7 @@ async def _process_upload(
             return chat_id
         except Exception as e:
             safe_err = _redact_urls(error_text(e))
-            logger.error(f"Failed to process chat upload {upload_id} ({file_path!r}): {safe_err}")
+            logger.error(f"Failed to process chat upload {upload_id}: {safe_err}")
             error_count = await ChatUpload.mark_error(conn, upload_id=upload_id)
             if error_count >= max_retries:
                 logger.warning(

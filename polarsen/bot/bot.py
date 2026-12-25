@@ -48,7 +48,7 @@ async def start_handler(client: TelegramClient, update: TgUpdate) -> None:
         last_name=update.effective_user.last_name,
         lang_code=update.effective_user.language_code or "en",
     )
-    logs.info(f"New user: {update.effective_user.first_name} {update.effective_user.last_name}")
+    logs.info(f"New user {update.effective_user.id}")
     await user.save()
 
     markup = reply_keyboard(

@@ -803,7 +803,9 @@ async def _v1_upload_chat(
                 await s3_delete_object(s3=s3, client=session, bucket=bucket, key=file_path)
             except Exception as cleanup_exc:
                 # Avoid logging raw HTTP exceptions that may carry presigned S3 query params.
-                logs.warning(f"Failed to delete S3 object {file_path!r} ({type(cleanup_exc).__name__})")
+                logs.warning(
+                    f"Failed to delete S3 object {file_path.partition('-')[0]!r} ({type(cleanup_exc).__name__})"
+                )
         raise
 
     return V1UploadStatus(

@@ -231,9 +231,9 @@ _MAIN_LANG = "the main language of the messages"
     ],
 )
 def test_segmentation_request(
-    loop, engine, monkeypatch, source, lang, nb_messages, expected_lang, expected_temperature, expected_options
+    loop, engine, monkeypatch, caplog, source, lang, nb_messages, expected_lang, expected_temperature, expected_options
 ):
-    """What each default model is sent, with only the provider call stubbed."""
+    """What each default model is sent, with only the provider call stubbed; titles are chat content, never logged."""
     user = gen_user()
     chat = gen_chat(created_by=user["id"])
     chat_user = gen_chat_user(
@@ -289,6 +289,7 @@ def test_segmentation_request(
     assert f"MUST NOT have less than {min(3, nb_messages)} integers" in prompt
     assert (temperature, options) == (expected_temperature, expected_options)
     assert fetch_all(engine, "SELECT title FROM ai.message_groups") == [{"title": "Trip"}]
+    assert "Trip" not in caplog.text and ("less than 3 messages" in caplog.text) is (nb_messages < 3)
     [request] = fetch_all(engine, "SELECT payload FROM ai.requests")
     stored = request["payload"].get("generationConfig", request["payload"])
     assert stored["temperature"] == expected_temperature
