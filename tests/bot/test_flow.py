@@ -173,6 +173,8 @@ def test_upload_to_sources(api_url, engine, monkeypatch, lang_code: str, lang: s
     def t(key: str, **kwargs) -> str:
         return i18n.get(lang, key, **kwargs)
 
+    # The label of a keyboard opened on a device in another language
+    other_label = i18n.get("en" if lang == "fr" else "fr", "list_chats_btn")
     tg_user = TgUser(id=_TG_USER_ID, first_name="Ada", language_code=lang_code)
     telegram = _Telegram()
     tg = TelegramClient("123:token", session=telegram)
@@ -195,7 +197,7 @@ def test_upload_to_sources(api_url, engine, monkeypatch, lang_code: str, lang: s
 
     async def _scenario() -> None:
         assert await _send("/start") == t("start_message")
-        for ask in ("/list_chats", t("list_chats_btn")):
+        for ask in ("/list_chats", t("list_chats_btn"), other_label):
             assert await _send(ask) == t("no_chats")
         assert await _send("/add_chat") == t("upload_chat")
         assert await _send("/add_chat", chat_id=-100) == t("private_only")
@@ -217,7 +219,7 @@ def test_upload_to_sources(api_url, engine, monkeypatch, lang_code: str, lang: s
         chat = _index_chat(engine, f"user{_TG_USER_ID}")
         if not has_key:
             # A menu tap or a command leaves the key prompt and a sentence is refused: none becomes the key
-            for leave in (t("list_chats_btn"), "/list_chats"):
+            for leave in (t("list_chats_btn"), other_label, "/list_chats"):
                 await _press("select-model-gpt-4.1")
                 assert chat["name"] in await _send(leave)
                 assert await _send("When?") == t("no_chat_selected")

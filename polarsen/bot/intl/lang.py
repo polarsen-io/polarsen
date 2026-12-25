@@ -6,7 +6,7 @@ from pathlib import Path
 
 __all__ = ("i18n", "I18n", "TranslateFn")
 
-from collections.abc import Callable, Generator
+from collections.abc import Callable, Generator, Iterable
 
 _cur_dir = Path(os.path.dirname(__file__))
 LANG_FILE = _cur_dir / "lang.toml"
@@ -34,6 +34,10 @@ class I18n:
         if args or kwargs:
             return _translation.format(*args, **kwargs)
         return _translation
+
+    def find_key(self, text: str | None, keys: Iterable[str]) -> str | None:
+        """Return the key among keys that reads as text in any language, or None."""
+        return next((key for key in keys if any(text == lang.get(key) for lang in self._lang_data.values())), None)
 
     @contextlib.contextmanager
     def set_lang(self, lang: str) -> Generator[TranslateFn, None, None]:
