@@ -14,6 +14,7 @@ help_message = """\
 /select_chats : choisir le groupe à interroger
 /select_ai : choisir l'IA et ajouter sa clé
 /ask : poser une question sur le groupe choisi
+/delete_chat : supprimer un groupe de Polarsen
 
 Ensuite, écrivez simplement votre question ici. Un problème ? hello@polarsen.io"""
 cmd_start = "Découvrir Polarsen"
@@ -24,6 +25,7 @@ cmd_list_chats = "Voir vos groupes et leur état"
 cmd_select_ai = "Choisir l'IA et ajouter sa clé"
 cmd_add_chat = "Envoyer l'historique d'un groupe"
 cmd_ask = "Poser une question sur le groupe choisi"
+cmd_delete_chat = "Supprimer un groupe de Polarsen"
 lang_changed = "Langue changée avec succès en {lang}."
 list_chats_btn = "Voir les groupes"
 select_chats_btn = "Sélectionner un groupe"
@@ -73,6 +75,12 @@ chat_uploaded = """\
 Historique reçu. Son traitement peut prendre de quelques minutes à plusieurs heures.
 /list_chats indique quand le groupe est prêt."""
 upload_needs_ai_key = "Ce groupe ne sera indexé qu'après l'ajout d'une clé IA : utilisez /select_ai, choisissez un fournisseur puis un modèle, et envoyez votre clé. La clé d'un seul fournisseur suffit."
+delete_chat = "Quel groupe voulez-vous supprimer ?"
+delete_chat_confirm = "Supprimer « {chat} » de Polarsen ? Sa copie des messages, les fichiers envoyés et vos questions à son sujet seront effacés définitivement. Vos anciennes questions et vos fichiers en échec que Polarsen ne peut relier à aucun groupe le seront aussi. Rien ne change dans Telegram."
+delete_chat_btn = "Supprimer définitivement"
+delete_chat_done = "« {chat} » est supprimé de Polarsen. Les copies de sauvegarde s'effacent d'elles-mêmes en quelques semaines."
+delete_chat_busy = "Le groupe n'est pas encore supprimé : un de vos fichiers est en attente ou en cours de traitement. Réessayez dans quelques minutes avec /delete_chat."
+delete_chat_missing = "Ce groupe n'existe plus."
 context_results = "<b>Sources de la réponse :</b>"
 context_truncated = "… {count} autres messages non affichés"
 unknown_sender = "Expéditeur inconnu"
@@ -105,6 +113,7 @@ help_message = """\
 /select_chats: pick the group to ask about
 /select_ai: pick the AI and add its key
 /ask: ask a question about the selected group
+/delete_chat: delete a group from Polarsen
 
 Then write your question here. A problem? hello@polarsen.io"""
 cmd_start = "Discover Polarsen"
@@ -115,6 +124,7 @@ cmd_list_chats = "See your groups and their state"
 cmd_select_ai = "Pick the AI and add its key"
 cmd_add_chat = "Send a group's history"
 cmd_ask = "Ask a question about the selected group"
+cmd_delete_chat = "Delete a group from Polarsen"
 lang_changed = "Language successfully changed to {lang}."
 list_chats_btn = "View groups"
 select_chats_btn = "Select a group"
@@ -164,6 +174,12 @@ chat_uploaded = """\
 History received. Processing it can take from a few minutes to several hours.
 /list_chats says when the group is ready."""
 upload_needs_ai_key = "This chat will only be indexed once you add an AI key: use /select_ai, choose a provider and a model, then send your key. A key from any one provider is enough."
+delete_chat = "Which group do you want to delete?"
+delete_chat_confirm = "Delete \"{chat}\" from Polarsen? Its copy of the messages, the files you sent and your questions about it will be erased for good. So will older questions and failed files of yours that Polarsen can't link to any group. Nothing changes in Telegram."
+delete_chat_btn = "Delete for good"
+delete_chat_done = "\"{chat}\" is deleted from Polarsen. Backup copies disappear on their own within a few weeks."
+delete_chat_busy = "The group is not deleted yet: one of your files is waiting or being processed. Try again in a few minutes with /delete_chat."
+delete_chat_missing = "This group no longer exists."
 context_results = "<b>Context results:</b>"
 context_truncated = "… {count} more messages not shown"
 unknown_sender = "Unknown sender"
