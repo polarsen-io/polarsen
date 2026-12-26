@@ -152,15 +152,15 @@ wheels = [
 
 [[package]]
 name = "botocore"
-version = "1.45.5"
+version = "1.45.7"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "jmespath" },
     { name = "python-dateutil" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/e9/a6/de068054acb85dde1cdc80ca92925be9d94ebcb73bb3f70059e63885f8b0/botocore-1.45.5.tar.gz", hash = "sha256:7f9ce313e76d13cd78b6f32ad4de12e8e4e9d025f31c29df97dfd12ee688bda9", size = 18009936, upload-time = "2026-12-18T23:23:42.186Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/92/6e/2829f26cecc60d84ccf83b3d2709187792734eeebe1e47ed02794adef93f/botocore-1.45.7.tar.gz", hash = "sha256:792a8b1e0bb8b8468be4f75520410ab484f39d17a735eff4ea3a1c84388da3e6", size = 18048847, upload-time = "2026-12-22T20:25:33.448Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/0b/39/c2b410dfe5b0dec393efd422091fa9c92000ac1b75a4e9489c44e1e8c011/botocore-1.45.5-py3-none-any.whl", hash = "sha256:61c8dfd2c779b772305c3abb41f070424215eec602fb6ef2449ae5843982c3e4", size = 17703171, upload-time = "2026-12-18T23:23:38.676Z" },
+    { url = "https://files.pythonhosted.org/packages/b2/0f/368162ef0a7d09b22901f0b3b2a4038bbf3cc1db3080c5319915be72bf38/botocore-1.45.7-py3-none-any.whl", hash = "sha256:dd1e5b2b43fa5025d6e6ad326cec4abe18b5513e34716a41ae540597afaf6d75", size = 17738660, upload-time = "2026-12-22T20:25:30.712Z" },
 ]
 
 [[package]]
@@ -248,7 +248,7 @@ wheels = [
 
 [[package]]
 name = "commitizen"
-version = "4.20.5"
+version = "4.21.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "argcomplete" },
@@ -264,9 +264,9 @@ dependencies = [
     { name = "termcolor" },
     { name = "tomlkit" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/91/dc/c2854b1e0fd62cae14f79ab478e8f212308508347807a9953c7f9bb56ad5/commitizen-4.20.5.tar.gz", hash = "sha256:18231276395f24feb40c76d438493cbf8e33d1dfcf2f182af5b09eb705e1fc94", size = 74604, upload-time = "2026-12-20T08:54:01.222Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/f2/23/af17210c670e06ec3f3b71a7cc839a0d5fd979a677fd50db0d0d18ff809d/commitizen-4.21.0.tar.gz", hash = "sha256:5147cb15aef72228ea41c8de4e98a5ccbbf6a8fea6110dd2c66d5aa84903b997", size = 74642, upload-time = "2026-12-22T07:41:57.937Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/46/b9/313a69d6ec63fa6941df01213345f85ff1ea06f47dbb4c1735de8046ad14/commitizen-4.20.5-py3-none-any.whl", hash = "sha256:ee715d1cf689ec4191b8b61ea6ecea4d7eba84b9bf558d05c8d12ba891c5c72c", size = 92825, upload-time = "2026-12-20T08:53:59.555Z" },
+    { url = "https://files.pythonhosted.org/packages/44/d6/3eb737bf387f5b6fd87d8f27ad8c9347f7f686f7e7dbed601ecb85ebccb2/commitizen-4.21.0-py3-none-any.whl", hash = "sha256:2e0e910529f0d838312df374e5f9346644c23acdfd0cab1e00e805a87cbba89e", size = 92844, upload-time = "2026-12-22T07:41:56.485Z" },
 ]
 
 [[package]]
@@ -423,7 +423,7 @@ wheels = [
 
 [[package]]
 name = "fastapi"
-version = "0.168.3"
+version = "0.168.4"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "annotated-doc" },
@@ -434,9 +434,9 @@ dependencies = [
     { name = "typing-extensions" },
     { name = "typing-inspection" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/10/90/26e35edac22d795c259f9c54dc97c28a08b53ec03c35225bfc5426974341/fastapi-0.168.3.tar.gz", hash = "sha256:cf94ae7ed632d1aefcd67c57367eef87550e553be913298775648f731fcc6c02", size = 569014, upload-time = "2026-12-17T21:44:07.009Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/22/6c/d99381b3fdd5762e1bde4242d4a1e104be4c5914f0f1d2acd841febc50ab/fastapi-0.168.4.tar.gz", hash = "sha256:20f79c987662b83fffef28c71b4893335f5019638e05ab99d9da7c836bed107a", size = 569264, upload-time = "2026-12-21T14:34:56.817Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/5e/96/f77bb3a0a3fdaa6877bbe4cebf2b9792e495a267c3ded1483fe73f296b58/fastapi-0.168.3-py3-none-any.whl", hash = "sha256:8e53f25ff06f116f30b2478938bce798b8456b2c0ae0d3ef91939ae423226fcb", size = 165471, upload-time = "2026-12-17T21:44:05.508Z" },
+    { url = "https://files.pythonhosted.org/packages/39/36/29dcafbb49f78f9aa9b421c2f3594de4490cff8e69edeb464cdf4ce4b2ae/fastapi-0.168.4-py3-none-any.whl", hash = "sha256:93a769d406576581ac037d6f4b6a16f065b6a010f4749175a11a20506cafaf66", size = 165487, upload-time = "2026-12-21T14:34:55.367Z" },
 ]
 
 [package.optional-dependencies]
@@ -853,7 +853,7 @@ wheels = [
 
 [[package]]
 name = "mcp"
-version = "2.4.0"
+version = "2.4.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "anyio" },
@@ -871,22 +871,22 @@ dependencies = [
     { name = "typing-inspection" },
     { name = "uvicorn", marker = "sys_platform != 'emscripten'" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/41/05/35f6937746fb272bafd1b0b2cabf497babadfec71c3e6bbbff812aa387a0/mcp-2.4.0.tar.gz", hash = "sha256:d34b032a711ba9228d8e313bdb5d3c47faaeee5e8af0a837e232e6aeb8e126bf", size = 5013946, upload-time = "2026-12-18T23:43:55.919Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/b4/15/6cf6ac2bd3132052f1339f366a5684940083a291834ce973bd6cead7c083/mcp-2.4.1.tar.gz", hash = "sha256:9617ceb4193b1f6600c38749a71a5ec707fbc1201f8ae5bff2d951252eb5030d", size = 5019459, upload-time = "2026-12-23T00:59:14.592Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/46/42/90d1c636f34f05596c35acbc32065f0858de7d4aa266a73c4048e15fbff3/mcp-2.4.0-py3-none-any.whl", hash = "sha256:17eaeb940d1f8e379b9fd18af621f33cfcafc6928a17b28bfe51285c58565875", size = 513392, upload-time = "2026-12-18T23:43:52.174Z" },
+    { url = "https://files.pythonhosted.org/packages/d5/76/065b985741857b145f8b3bec92548f39ae1781d52f58e21c583c5a34ca46/mcp-2.4.1-py3-none-any.whl", hash = "sha256:172d0b4eca9ec477363d66482792d4f94fffed40d63983403bf4ed9d179f0681", size = 515883, upload-time = "2026-12-23T00:59:11.54Z" },
 ]
 
 [[package]]
 name = "mcp-types"
-version = "2.4.0"
+version = "2.4.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "pydantic" },
     { name = "typing-extensions" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/f1/25/ece32408c8088058c25293bf89f440b94365a235cff0fd826470eaad782d/mcp_types-2.4.0.tar.gz", hash = "sha256:e4894e2cdea74d676929e7a79d18f48651d4d550be9ef2a4f56287493f8aad53", size = 66561, upload-time = "2026-12-18T23:43:58.551Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/7b/c6/7826eabde68c0a74093477d0f07d81b418ceaa49812a5e19d8745c017af9/mcp_types-2.4.1.tar.gz", hash = "sha256:330e190ecf6bf41386cf101fd275545f68479887c2c44d622658d749b367295a", size = 66594, upload-time = "2026-12-23T00:59:16.183Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/b5/05/be50b2e8ee105ed4b414db224b3c27dff371275c4f8c403def8ddefb7b40/mcp_types-2.4.0-py3-none-any.whl", hash = "sha256:d1506a9032d6f94fb3b7adaf00cd63315e7c73e7c19a43bbb1f22634daf48c7d", size = 69805, upload-time = "2026-12-18T23:43:53.91Z" },
+    { url = "https://files.pythonhosted.org/packages/ed/d4/f2a4bf200fc0511a73e198e621ff197f4a851df90f4b9bc1d4afa5beb6ae/mcp_types-2.4.1-py3-none-any.whl", hash = "sha256:7de6ba58ee5448a5609e7b78781c84bea90d6dbf624eaee0f62ff1adc8be8f3a", size = 69836, upload-time = "2026-12-23T00:59:13.373Z" },
 ]
 
 [[package]]
@@ -961,16 +961,16 @@ wheels = [
 
 [[package]]
 name = "niquests"
-version = "3.21.5"
+version = "3.21.6"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "charset-normalizer" },
     { name = "urllib3-future" },
     { name = "wassima", marker = "sys_platform != 'emscripten'" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/fa/75/04e476d626a9d133a3e6ffb828afcd7980302fca0c7b9b273df3ff7f3828/niquests-3.21.5.tar.gz", hash = "sha256:3304d0a0ef31502549f1eaef10d2687ec50bf99281f8dfc1ef428fdcc191b787", size = 1103230, upload-time = "2026-12-11T16:01:45.39Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/ee/d9/89ee279207d8d10329fbbadaba9d3fb1dff560c57821dc631a1ad5a86573/niquests-3.21.6.tar.gz", hash = "sha256:d7bc395f1c6e64d750fa806b073e0a5dcceddcf4075e8277e8d31b0d48eb7dd6", size = 1160205, upload-time = "2026-12-21T13:06:02.726Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/c2/00/dd8a6a196ec419ed6cb3dd15e02ade6ee356907743e608650493664a88b5/niquests-3.21.5-py3-none-any.whl", hash = "sha256:9a26787565bdb7d83412d6077439ef1f0a936a7d42cc6c1fd2be0bb276b1d803", size = 229407, upload-time = "2026-12-11T16:01:43.79Z" },
+    { url = "https://files.pythonhosted.org/packages/e4/f6/bfb5e0483b051c40cd2143dd562f98c3010e763f16341a612df041bf0891/niquests-3.21.6-py3-none-any.whl", hash = "sha256:c3c42cd07612371db39c45972e012aaa51587fe69671e47811dda48781e28b3c", size = 233951, upload-time = "2026-12-21T13:06:01.02Z" },
 ]
 
 [[package]]
@@ -1240,14 +1240,14 @@ telegram = [
 
 [package.metadata.requires-dev]
 api = [
-    { name = "botocore", specifier = ">=1.45.5" },
-    { name = "fastapi", extras = ["standard"], specifier = ">=0.168.3" },
-    { name = "mcp", specifier = ">=2.4.0" },
+    { name = "botocore", specifier = ">=1.45.7" },
+    { name = "fastapi", extras = ["standard"], specifier = ">=0.168.4" },
+    { name = "mcp", specifier = ">=2.4.1" },
     { name = "sentry-sdk", specifier = ">=3.1.0" },
 ]
-bump = [{ name = "commitizen", specifier = ">=4.20.2" }]
+bump = [{ name = "commitizen", specifier = ">=4.21.0" }]
 cli = [
-    { name = "botocore", specifier = ">=1.45.5" },
+    { name = "botocore", specifier = ">=1.45.7" },
     { name = "padmy", specifier = ">=0.35.0" },
     { name = "sentry-sdk", specifier = ">=3.1.0" },
 ]
@@ -1255,24 +1255,24 @@ default = [
     { name = "asyncpg", specifier = ">=0.32.0" },
     { name = "cryptography", specifier = ">=50.0.2" },
     { name = "msgspec", specifier = ">=0.23.0" },
-    { name = "niquests", specifier = ">=3.21.5" },
+    { name = "niquests", specifier = ">=3.21.6" },
     { name = "piou", specifier = ">=0.38.4" },
     { name = "tracktolib", specifier = ">=1.4.1" },
-    { name = "urllib3-future", specifier = ">=2.25.911" },
+    { name = "urllib3-future", specifier = ">=2.25.912" },
 ]
 dev = [
     { name = "asyncpg", specifier = ">=0.32.0" },
-    { name = "botocore", specifier = ">=1.45.5" },
-    { name = "commitizen", specifier = ">=4.20.2" },
+    { name = "botocore", specifier = ">=1.45.7" },
+    { name = "commitizen", specifier = ">=4.21.0" },
     { name = "cryptography", specifier = ">=50.0.2" },
     { name = "datamodel-code-generator", specifier = ">=0.114.0" },
     { name = "faker", specifier = ">=40.83.0" },
-    { name = "fastapi", extras = ["standard"], specifier = ">=0.168.3" },
+    { name = "fastapi", extras = ["standard"], specifier = ">=0.168.4" },
     { name = "httpx", specifier = ">=0.29.0" },
-    { name = "mcp", specifier = ">=2.4.0" },
+    { name = "mcp", specifier = ">=2.4.1" },
     { name = "minio", specifier = ">=7.2.20" },
     { name = "msgspec", specifier = ">=0.23.0" },
-    { name = "niquests", specifier = ">=3.21.5" },
+    { name = "niquests", specifier = ">=3.21.6" },
     { name = "padmy", specifier = ">=0.35.0" },
     { name = "padwan-ai", specifier = ">=0.21.0" },
     { name = "piou", specifier = ">=0.38.4" },
@@ -1284,7 +1284,7 @@ dev = [
     { name = "sentry-sdk", specifier = ">=3.1.0" },
     { name = "tracktolib", specifier = ">=1.4.1" },
     { name = "ty", specifier = ">=1.5.0" },
-    { name = "urllib3-future", specifier = ">=2.25.911" },
+    { name = "urllib3-future", specifier = ">=2.25.912" },
     { name = "watchfiles", specifier = ">=1.3.0" },
 ]
 llms = [{ name = "padwan-ai", specifier = ">=0.21.0" }]
@@ -1313,7 +1313,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "msgspec", specifier = ">=0.23.0" },
-    { name = "niquests", specifier = ">=3.21.5" },
+    { name = "niquests", specifier = ">=3.21.6" },
     { name = "piou", specifier = ">=0.38.4" },
 ]
 

@@ -34,9 +34,9 @@ dev = [
 default = [
     "asyncpg>=0.32.0",
     "piou>=0.38.4",
-    "niquests>=3.21.5",
+    "niquests>=3.21.6",
     "tracktolib>=1.4.1",
-    "urllib3-future>=2.25.911",
+    "urllib3-future>=2.25.912",
     "cryptography>=50.0.2",
     "msgspec>=0.23.0",
 ]
@@ -47,9 +47,9 @@ llms = [
 ]
 
 api = [
-    "fastapi[standard]>=0.168.3",
-    "botocore>=1.45.5",
-    "mcp>=2.4.0",
+    "fastapi[standard]>=0.168.4",
+    "botocore>=1.45.7",
+    "mcp>=2.4.1",
     "sentry-sdk>=3.1.0",
 ]
 
@@ -59,11 +59,11 @@ telegram = [
 ]
 
 bump = [
-    "commitizen>=4.20.2",
+    "commitizen>=4.21.0",
 ]
 
 cli = [
-    "botocore>=1.45.5",
+    "botocore>=1.45.7",
     "padmy>=0.35.0",
     "sentry-sdk>=3.1.0",
 ]
