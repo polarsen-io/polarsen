@@ -330,7 +330,7 @@ wheels = [
 
 [[package]]
 name = "datamodel-code-generator"
-version = "0.114.0"
+version = "0.116.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "argcomplete" },
@@ -343,9 +343,9 @@ dependencies = [
     { name = "pyyaml" },
     { name = "typing-extensions" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/99/39/3c9d66ff472f3ccb53f30886690b4df9cfd3bc170b962db20a3518179982/datamodel_code_generator-0.114.0.tar.gz", hash = "sha256:7bdf28b8b591f93a81277ecf9625e1f199ee8394b2b608001a0f7b8413803800", size = 16110107, upload-time = "2026-12-18T10:50:51.243Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/a4/22/42ba272d5b15c5c7726c74cfdaf21c83986b6333ba41b47a5b75d26c3afc/datamodel_code_generator-0.116.0.tar.gz", hash = "sha256:8a4110c78f5d6e6952699121b2ecec7954c32062460cbc51a51ff4d3d9e6cf1f", size = 16330414, upload-time = "2026-12-23T00:59:55.447Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/0e/b4/acb21937002ce02a38a32af55791c6af98e7a82b07d1e365c0c4312fed14/datamodel_code_generator-0.114.0-py3-none-any.whl", hash = "sha256:3c1d4dd0fa3512a66f80c675986f8f13e12e31893460503b6bcd14d5fa17c2b0", size = 2825231, upload-time = "2026-12-18T10:50:48.202Z" },
+    { url = "https://files.pythonhosted.org/packages/38/80/a463edf0cbb42b21ecea5a2bee5f8ccc039c1305a1eecf96e8aa8c45175f/datamodel_code_generator-0.116.0-py3-none-any.whl", hash = "sha256:1aeb600f53c9c91b0a66c453f0c01197a5bda57e2c880de8a9701926abf9d7c4", size = 2797921, upload-time = "2026-12-23T00:59:53.323Z" },
 ]
 
 [[package]]
@@ -1265,7 +1265,7 @@ dev = [
     { name = "botocore", specifier = ">=1.45.5" },
     { name = "commitizen", specifier = ">=4.20.2" },
     { name = "cryptography", specifier = ">=50.0.2" },
-    { name = "datamodel-code-generator", specifier = ">=0.114.0" },
+    { name = "datamodel-code-generator", specifier = ">=0.116.0" },
     { name = "faker", specifier = ">=40.83.0" },
     { name = "fastapi", extras = ["standard"], specifier = ">=0.168.3" },
     { name = "httpx", specifier = ">=0.29.0" },
