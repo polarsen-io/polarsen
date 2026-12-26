@@ -4,7 +4,7 @@ import tomllib
 
 import pytest
 
-from polarsen.bot.bot import _COMMANDS
+from polarsen.bot.bot import _COMMAND_HANDLERS
 from polarsen.bot.intl import i18n
 from polarsen.bot.intl.lang import LANG_FILE
 
@@ -21,7 +21,7 @@ def test_translations_match(key: str):
     en, fr = _TRANSLATIONS["en"].get(key), _TRANSLATIONS["fr"].get(key)
     assert en and fr
     assert _placeholders(en) == _placeholders(fr)
-    assert set(_COMMAND_REF_RE.findall(f"{en} {fr}")) <= _COMMANDS.keys()
+    assert set(_COMMAND_REF_RE.findall(f"{en} {fr}")) <= _COMMAND_HANDLERS.keys()
 
 
 @pytest.mark.parametrize(

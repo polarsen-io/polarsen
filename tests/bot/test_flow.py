@@ -96,8 +96,8 @@ class _Telegram:
 
 
 def _message(text: str | None = None, document: TgDocument | None = None, chat_id: int = _TG_USER_ID) -> TgMessage:
-    command = text is not None and text.startswith("/")
-    entities = [TgMessageEntity(type="bot_command", offset=0, length=len(text))] if command else None
+    command = text.split()[0] if text and text.startswith("/") else None
+    entities = [TgMessageEntity(type="bot_command", offset=0, length=len(command))] if command else None
     return TgMessage(message_id=1, chat=TgChat(id=chat_id), date=1, text=text, document=document, entities=entities)
 
 
@@ -162,8 +162,10 @@ def test_upload_to_sources(api_url, engine, monkeypatch, lang_code: str, lang: s
         return [_VECTOR], {"input": 1, "output": 0}
 
     answer = ["the answer"]
+    asked: list[str] = []
 
     async def _answer(_self, messages, **_kwargs) -> str:
+        asked.append(messages[-1]["content"])
         return answer[0]
 
     monkeypatch.setattr(data, "download_telegram_file", _download)
@@ -199,6 +201,8 @@ def test_upload_to_sources(api_url, engine, monkeypatch, lang_code: str, lang: s
         assert await _send("/start") == t("start_message")
         for ask in ("/list_chats", t("list_chats_btn"), other_label):
             assert await _send(ask) == t("no_chats")
+        assert await _send("/nothing") == t("unknown_command")
+        assert await _send("/ask") == await _send("/ask when?") == t("no_chat_selected")
         assert await _send("/add_chat") == t("upload_chat")
         assert await _send("/add_chat", chat_id=-100) == t("private_only")
         wrong_file = TgDocument(file_id="doc", file_name="messages.html", mime_type="text/html")
@@ -231,8 +235,14 @@ def test_upload_to_sources(api_url, engine, monkeypatch, lang_code: str, lang: s
         assert chat["name"] in chat_list and t("chat_ready") in chat_list
         await _send("/select_chats")
         assert await _press(f"select-{chat['id']}") == t("selected_chat", chat=chat["name"])
+        if has_key:
+            assert await _send("/ask") == t("no_model_selected")
         assert await _press("select-model-gpt-4.1") == t("selected_model", model="gpt-4.1")
+        for ask in ("/ask", t("ask_question_btn")):
+            assert await _send(ask) == t("ask_question_prompt", chat=chat["name"])
+        assert await _send("/ask what happened?") == "the answer"
         assert await _send("what happened?") == "the answer"
+        assert asked == ["[QUESTION]what happened?[/QUESTION]"] * 2
         show_context = telegram.buttons[0]
 
         context = await _press(show_context)
