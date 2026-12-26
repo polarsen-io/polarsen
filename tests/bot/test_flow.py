@@ -3,6 +3,7 @@ import json
 import socket
 import time
 from collections.abc import AsyncIterator, Iterator
+from contextlib import nullcontext
 
 import msgspec
 import niquests
@@ -134,6 +135,42 @@ def _index_chat(engine, telegram_id: str) -> Chat:
     return chat
 
 
+def test_delete_chat_tells_twins_apart():
+    """Two chats with the same name and last day must not look the same when one is about to be deleted."""
+    user = data.User(telegram_id=1, id=1)
+    user.chats = [{"id": i, "name": "Family", "cutoff_date": "2026-01-01", "state": "ready"} for i in (1, 2)]
+    asked = [asyncio.run(bot._delete_chat(user, str(chat["id"])))[0] for chat in user.chats]
+    assert "#1" in asked[0] and "#2" in asked[1]
+
+
+@pytest.mark.parametrize(
+    "listed_after,expected",
+    [
+        pytest.param([], nullcontext(), id="already-gone"),
+        pytest.param(
+            [{"id": 1, "name": "Family", "cutoff_date": None, "state": "ready"}],
+            pytest.raises(niquests.HTTPError),
+            id="api-without-the-route",
+        ),
+    ],
+)
+def test_delete_chat_checks_a_404(monkeypatch, listed_after, expected):
+    """A 404 also comes from an API older than the bot: never tell the user their chat is deleted then."""
+
+    async def _delete(_self, _url, **_kwargs):
+        response = niquests.Response()
+        response.status_code = 404
+        return response
+
+    async def _refresh(user) -> None:
+        user.chats = listed_after
+
+    monkeypatch.setattr(niquests.AsyncSession, "delete", _delete)
+    monkeypatch.setattr(data.User, "refresh", _refresh)
+    with expected:
+        asyncio.run(data.User(telegram_id=1, id=1).delete_chat(1))
+
+
 @pytest.mark.parametrize(
     "lang_code,lang,has_key",
     [
@@ -221,6 +258,7 @@ def test_upload_to_sources(api_url, engine, monkeypatch, lang_code: str, lang: s
         assert "export.json" in chat_list and t("upload_pending") in chat_list
 
         chat = _index_chat(engine, f"user{_TG_USER_ID}")
+        assert await _press(f"delete-{chat['id']}-yes") == t("delete_chat_busy")
         if not has_key:
             # A menu tap or a command leaves the key prompt and a sentence is refused: none becomes the key
             for leave in (t("list_chats_btn"), other_label, "/list_chats"):
@@ -277,7 +315,20 @@ def test_upload_to_sources(api_url, engine, monkeypatch, lang_code: str, lang: s
         with engine.cursor() as cur:
             cur.execute("UPDATE general.chat_uploads SET processed_at = now(), chat_id = %s", [chat["id"]])
         engine.commit()
-        for ask in ("/list_chats", t("list_chats_btn")):
+        for ask in ("/list_chats", t("list_chats_btn"), "/delete_chat"):
             assert await _send(ask) == t("no_chats")
+        assert await _press(f"delete-{chat['id']}-yes") == t("delete_chat_missing")
+
+        with engine.cursor() as cur:
+            cur.execute("UPDATE general.chats SET quarantined = false WHERE id = %s", [chat["id"]])
+        engine.commit()
+        assert await _send("/delete_chat") == t("delete_chat")
+        deleted_name = f"{chat['name']} ({DEFAULT_DATETIME.date().isoformat()})"
+        assert await _press(telegram.buttons[0]) == t("delete_chat_confirm", chat=deleted_name)
+        assert chat["name"] in await _send("/list_chats")
+        confirm = telegram.buttons[0]
+        assert await _press(confirm, chat_id=-100) == t("private_only")
+        assert await _press(confirm) == t("delete_chat_done", chat=deleted_name)
+        assert await _send("/list_chats") == t("no_chats")
 
     asyncio.run(_scenario())

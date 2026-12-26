@@ -2,6 +2,7 @@ import datetime as dt
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field
 from itertools import batched
+from typing import Self
 
 import asyncpg
 import msgspec
@@ -18,6 +19,8 @@ __all__ = (
     "TelegramMessage",
     "TelegramGroup",
     "CHAT_SOURCE_MAPPING",
+    "ChatArchive",
+    "ChatBusyError",
     "DbChat",
     "ChatUpload",
     "check_access_to_chat",
@@ -523,6 +526,82 @@ class TelegramGroup(msgspec.Struct):
         )
 
         return chat_id
+
+
+class ChatBusyError(Exception):
+    """Raised when an upload may still write to the chat to delete."""
+
+
+@dataclass(frozen=True)
+class ChatArchive:
+    """An owner's chat to delete, with the uploads to erase: its own, and failed ones that could be about it."""
+
+    chat_id: int
+    created_by: int
+    upload_ids: tuple[int, ...]
+    file_paths: tuple[str, ...]
+
+    @classmethod
+    async def load(cls, conn: asyncpg.Connection, chat_id: int, created_by: int) -> Self | None:
+        """Return an owner's chat, or None if they have no such chat; nothing can write to it until the transaction ends."""
+        if not conn.is_in_transaction():
+            raise RuntimeError("ChatArchive.load must be called in a transaction")
+        found = await conn.fetchval(
+            "SELECT id FROM general.chats WHERE id = $1 AND created_by = $2 AND NOT quarantined FOR UPDATE",
+            chat_id,
+            created_by,
+        )
+        if found is None:
+            return None
+        # Not linked to a chat until processed: any of the owner's uploads could be about this one
+        if await conn.fetchval(
+            """
+            SELECT EXISTS (SELECT 1
+                           FROM general.chat_uploads
+                           WHERE user_id = $1
+                             AND processed_at IS NULL
+                             AND (claimed_at IS NOT NULL OR error_count < $2))
+            """,
+            created_by,
+            env.MAX_INGESTION_RETRIES,
+        ):
+            raise ChatBusyError(f"User {created_by} has an upload in progress")
+        uploads = await conn.fetch(
+            """
+            SELECT id, file_path
+            FROM general.chat_uploads
+            WHERE chat_id = $1
+               OR (user_id = $2 AND processed_at IS NULL AND claimed_at IS NULL AND error_count >= $3)
+            ORDER BY id
+            FOR UPDATE
+            """,
+            chat_id,
+            created_by,
+            env.MAX_INGESTION_RETRIES,
+        )
+        return cls(
+            chat_id,
+            created_by,
+            upload_ids=tuple(u["id"] for u in uploads),
+            file_paths=tuple(u["file_path"] for u in uploads),
+        )
+
+    async def delete(self, conn: asyncpg.Connection) -> None:
+        """Delete the chat and all that derives from it, in the transaction that loaded it; foreign keys cascade."""
+        # Older rows hold prompts, and questions that don't say which chat they are about: clear all the owner's
+        await conn.execute(
+            """
+            UPDATE ai.requests
+            SET payload = NULL,
+                meta    = meta - 'thinking_text'
+            WHERE user_id = $1
+              AND payload IS NOT NULL
+            """,
+            self.created_by,
+        )
+        await conn.execute("DELETE FROM general.user_questions WHERE user_id = $1 AND chat_id IS NULL", self.created_by)
+        await conn.execute("DELETE FROM general.chat_uploads WHERE id = ANY($1::bigint[])", list(self.upload_ids))
+        await conn.execute("DELETE FROM general.chats WHERE id = $1", self.chat_id)
 
 
 @dataclass

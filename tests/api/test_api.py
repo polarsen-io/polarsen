@@ -1,9 +1,13 @@
+from contextlib import nullcontext
+from io import BytesIO
 import json
 import re
 from http import HTTPStatus
 from typing import LiteralString, cast
 
 from cryptography.fernet import Fernet
+import niquests
+from psycopg.errors import LockNotAvailable
 import pytest
 from tracktolib.pg_sync import fetch_all, fetch_one, insert_many
 
@@ -11,12 +15,17 @@ from polarsen import env
 from polarsen.cli.db import rotate_user_api_keys
 from polarsen.db.crypto import ENC_PREFIX, decrypt_secret, encrypt_secret, is_encrypted
 from polarsen.pg import get_conn
+from polarsen.s3_utils import s3_delete_object
 from tests.api.conftest import USERS
 from tests.conftest import PG_URL
 from tests.data.db import (
+    DEFAULT_DATETIME,
     gen_chat,
+    gen_chat_message,
     gen_chat_upload,
+    gen_chat_user,
     gen_message_group,
+    gen_message_group_chat,
     gen_message_group_method,
     gen_user,
     load_chat_types,
@@ -99,6 +108,192 @@ class TestUpload:
         s3_files = minio_client.list_objects(bucket_name=env.CHAT_UPLOADS_S3_BUCKET, prefix=resp_data["file_path"])
         assert len(list(s3_files)) == 1
         assert fetch_one(engine, "SELECT * from general.chat_uploads WHERE id = %s", resp_data["file_id"])
+
+
+class TestDeleteChat:
+    @pytest.fixture(autouse=True)
+    def setup(self, clean_pg, engine, minio_client):
+        """Two owners of the same group; the first also has another chat."""
+        self.tables = (
+            "general.chats",
+            "general.chat_users",
+            "general.chat_messages",
+            "general.chat_uploads",
+            "general.user_chats",
+            "general.user_questions",
+            "ai.message_groups",
+            "ai.message_group_chats",
+        )
+        self.tg_type = load_chat_types(engine, as_dict=True)["telegram"]["id"]
+        self.owner, self.other = gen_user(), gen_user()
+        method = gen_message_group_method(name="v2", internal_code="v2")
+        with engine.cursor() as cur:
+            insert_many(cur, "general.users", [self.owner, self.other])
+            insert_many(cur, "ai.message_group_methods", [method])
+            self.chat, self.kept, self.other_chat = [
+                self._add_chat(cur, minio_client, owner, method["id"], code)
+                for owner, code in ((self.owner, "group"), (self.owner, "another"), (self.other, "group"))
+            ]
+            # Linked to no chat: a question stored before it was recorded, and an upload that failed for good
+            for user in (self.owner, self.other):
+                failed = gen_chat_upload(user_id=user["id"], chat_type_id=self.tg_type)
+                insert_many(cur, "general.user_questions", [{"user_id": user["id"], "question": "q"}])
+                insert_many(cur, "general.chat_uploads", [{**failed, "error_count": env.MAX_INGESTION_RETRIES}])
+                self._store_file(minio_client, failed["file_path"])
+        engine.commit()
+
+    @staticmethod
+    def _store_file(minio_client, file_path: str) -> None:
+        minio_client.put_object(
+            env.CHAT_UPLOADS_S3_BUCKET, file_path, BytesIO(b"{}"), length=2, content_type="application/json"
+        )
+
+    def _add_chat(self, cur, minio_client, owner, method_id: int, code: str) -> int:
+        chat = gen_chat(created_by=owner["id"])
+        chat_id = chat["id"]
+        sender = gen_chat_user(chat_id=chat_id, chat_source_id=self.tg_type)
+        first = gen_chat_message(sender["id"], chat_id, "hello")
+        reply = gen_chat_message(sender["id"], chat_id, "hi")
+        upload = gen_chat_upload(
+            user_id=owner["id"], chat_id=chat_id, processed_at=DEFAULT_DATETIME, chat_type_id=self.tg_type
+        )
+        group = gen_message_group(chat_id=chat_id, group_method_id=method_id)
+        usage = {"request_type": "completion", "total_tokens": 1, "input_tokens": 1, "output_tokens": 0}
+        insert_many(cur, "general.chats", [{**chat, "internal_code": code}])
+        insert_many(cur, "general.chat_users", [sender])
+        insert_many(cur, "general.chat_messages", [first])
+        insert_many(cur, "general.chat_messages", [{**reply, "reply_to_id": first["id"]}])
+        insert_many(cur, "general.chat_uploads", [upload])
+        insert_many(
+            cur,
+            "general.user_chats",
+            [{"user_id": owner["id"], "chat_id": chat_id, "chat_user_id": sender["id"]}],
+        )
+        insert_many(cur, "general.user_questions", [{"user_id": owner["id"], "question": "q", "chat_id": chat_id}])
+        insert_many(cur, "ai.message_groups", [group])
+        insert_many(
+            cur,
+            "ai.message_group_chats",
+            [gen_message_group_chat(group["id"], chat_id, msg_id) for msg_id in (first["id"], reply["id"])],
+        )
+        insert_many(
+            cur,
+            "ai.mistral_group_embeddings",
+            [{"group_id": group["id"], "embedding": json.dumps([1.0] + [0.0] * 1023)}],
+        )
+        insert_many(
+            cur,
+            "ai.requests",
+            [
+                {
+                    **usage,
+                    "user_id": owner["id"],
+                    "payload": json.dumps({"messages": ["hello"]}),
+                    "meta": json.dumps({"thinking_text": "hello", "model_name": "m"}),
+                }
+            ],
+        )
+        self._store_file(minio_client, upload["file_path"])
+        return chat_id
+
+    def _stored(self, engine, minio_client) -> dict[int | None, set[str]]:
+        """Map each chat id to the places that still know it; None gathers what is linked to no chat."""
+        found: dict[int | None, set[str]] = {}
+        for table in self.tables:
+            column = "id" if table == "general.chats" else "chat_id"
+            for row in fetch_all(engine, cast(LiteralString, f"SELECT DISTINCT {column} AS chat_id FROM {table}")):
+                found.setdefault(row["chat_id"], set()).add(table)
+        groups = (
+            "SELECT DISTINCT g.chat_id FROM ai.mistral_group_embeddings e JOIN ai.message_groups g ON g.id = e.group_id"
+        )
+        for row in fetch_all(engine, groups):
+            found[row["chat_id"]].add("embeddings")
+        objects = {o.object_name for o in minio_client.list_objects(env.CHAT_UPLOADS_S3_BUCKET, recursive=True)}
+        for row in fetch_all(engine, "SELECT chat_id, file_path FROM general.chat_uploads"):
+            if row["file_path"] in objects:
+                found[row["chat_id"]].add("file")
+        self.nb_files = len(objects)
+        engine.commit()
+        return found
+
+    def _delete(self, client, user):
+        return client.delete(f"/chats/{self.chat}", params={"user_id": user["id"]})
+
+    def test_deletes_everything_about_one_chat(self, client, engine, minio_client):
+        before = self._stored(engine, minio_client)
+        everywhere = {*self.tables, "embeddings", "file"}
+        assert all(before[c] == everywhere for c in (self.chat, self.kept, self.other_chat))
+        nb_files = self.nb_files
+
+        assert self._delete(client, self.owner).status_code == HTTPStatus.OK
+
+        after = self._stored(engine, minio_client)
+        assert self.chat not in after and self.nb_files == nb_files - 2
+        assert after[self.kept] == after[self.other_chat] == everywhere
+        # Usage survives without its prompt; the other owner keeps theirs
+        requests = fetch_all(engine, "SELECT user_id, payload, meta FROM ai.requests ORDER BY id")
+        owned = [r for r in requests if r["user_id"] == self.owner["id"]]
+        assert [(r["payload"], r["meta"]) for r in owned] == [(None, {"model_name": "m"})] * 2
+        assert [r["payload"] for r in requests if r not in owned] == [{"messages": ["hello"]}]
+        for table in ("general.user_questions", "general.chat_uploads"):
+            unlinked = fetch_all(engine, f"SELECT user_id FROM {table} WHERE chat_id IS NULL")
+            assert unlinked == [{"user_id": self.other["id"]}]
+        assert self._delete(client, self.owner).status_code == HTTPStatus.NOT_FOUND
+
+    @pytest.mark.parametrize(
+        "case,expected",
+        [
+            pytest.param("not-the-owner", HTTPStatus.NOT_FOUND, id="not-the-owner"),
+            pytest.param("pending-upload", HTTPStatus.CONFLICT, id="pending-upload"),
+            pytest.param("claimed-retry", HTTPStatus.CONFLICT, id="claimed-last-retry"),
+            pytest.param("storage-refuses", None, id="storage-refuses"),
+        ],
+    )
+    def test_refuses_without_losing_the_chat(
+        self, client, engine, minio_client, monkeypatch, case: str, expected: HTTPStatus | None
+    ):
+        """A refused or failed deletion leaves every row, so it can be tried again."""
+        upload = gen_chat_upload(user_id=self.owner["id"], chat_type_id=self.tg_type)
+        state = {
+            "pending-upload": {},
+            "claimed-retry": {"error_count": env.MAX_INGESTION_RETRIES, "claimed_at": DEFAULT_DATETIME},
+        }.get(case)
+        if state is not None:
+            with engine.cursor() as cur:
+                insert_many(cur, "general.chat_uploads", [{**upload, **state}])
+            engine.commit()
+
+        with monkeypatch.context() as patch:
+            if case == "storage-refuses":
+                patch.setattr(env, "CHAT_UPLOADS_S3_BUCKET", "missing-bucket")
+            # The error ends up in the logs: it must not quote the signed URL or the file name
+            refused = pytest.raises(niquests.HTTPError, match=r"^S3 delete_object failed \(404\)$")
+            with refused if expected is None else nullcontext():
+                resp = self._delete(client, self.other if case == "not-the-owner" else self.owner)
+                assert resp.status_code == expected
+
+        assert self._stored(engine, minio_client)[self.chat] == {*self.tables, "embeddings", "file"}
+
+    def test_nothing_is_added_while_files_are_erased(self, client, engine, monkeypatch):
+        """An upload that finishes meanwhile waits, instead of leaving a chat whose files are already gone."""
+        waited = []
+
+        async def _s3_delete(**kwargs):
+            upload = gen_chat_upload(
+                user_id=self.owner["id"], chat_id=self.chat, processed_at=DEFAULT_DATETIME, chat_type_id=self.tg_type
+            )
+            with engine.cursor() as cur:
+                cur.execute("SET LOCAL lock_timeout = '100ms'")
+                with pytest.raises(LockNotAvailable):
+                    insert_many(cur, "general.chat_uploads", [upload])
+            engine.rollback()
+            waited.append(True)
+            return await s3_delete_object(**kwargs)
+
+        monkeypatch.setattr("polarsen.api.main.s3_delete_object", _s3_delete)
+        assert self._delete(client, self.owner).status_code == HTTPStatus.OK
+        assert waited == [True, True]
+        assert fetch_all(engine, "SELECT id FROM general.chats WHERE id = %s", self.chat) == []
 
 
 class TestUsers:

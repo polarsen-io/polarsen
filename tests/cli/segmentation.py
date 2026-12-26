@@ -3,6 +3,7 @@ import json
 import unittest.mock
 from contextlib import nullcontext
 
+import asyncpg
 from padwan_ai import GeminiClient, GrokClient, MistralClient, OpenAIClient
 import psycopg
 import pytest
@@ -12,6 +13,7 @@ from polarsen.ai.conversations import v2
 from polarsen.api.models import MODELS as OFFERED_MODELS
 from polarsen.common.models import gemini, grok, mistral, openai
 from polarsen.common.utils import get_source_from_model
+from polarsen.db import ChatArchive
 from polarsen.db.crypto import ENC_PREFIX, encrypt_api_keys, encrypt_secret
 from tests.conftest import PG_URL
 from tests.data.db import DEFAULT_DATETIME, gen_chat, gen_chat_message, gen_chat_user, gen_user, load_chat_types
@@ -290,9 +292,46 @@ def test_segmentation_request(
     assert (temperature, options) == (expected_temperature, expected_options)
     assert fetch_all(engine, "SELECT title FROM ai.message_groups") == [{"title": "Trip"}]
     assert "Trip" not in caplog.text and ("less than 3 messages" in caplog.text) is (nb_messages < 3)
-    [request] = fetch_all(engine, "SELECT payload FROM ai.requests")
-    stored = request["payload"].get("generationConfig", request["payload"])
-    assert stored["temperature"] == expected_temperature
+    # The prompt holds the messages: only the usage is kept
+    assert fetch_all(engine, "SELECT payload, input_tokens FROM ai.requests") == [{"payload": None, "input_tokens": 1}]
+
+
+def test_chat_deleted_while_indexed(loop, engine, monkeypatch):
+    """An AI answer that arrives after its chat was deleted stores nothing about it."""
+    user = gen_user()
+    chat = gen_chat(created_by=user["id"])
+    chat_user = gen_chat_user(
+        chat_id=chat["id"], chat_source_id=load_chat_types(engine, as_dict=True)["telegram"]["id"]
+    )
+    with engine.cursor() as cur:
+        insert_many(cur, "general.users", [user])
+        insert_many(cur, "general.chats", [chat])
+        insert_many(cur, "general.chat_users", [chat_user])
+        insert_many(cur, "general.chat_messages", [gen_chat_message(chat_user["id"], chat["id"], "hello")])
+    engine.commit()
+
+    from polarsen.pg import get_conn
+
+    async def _run() -> None:
+        async with get_conn(PG_URL) as conn, get_conn(PG_URL) as other_conn:
+
+            async def _delete_then_answer(*, messages, **_kwargs):
+                async with other_conn.transaction():
+                    archive = await ChatArchive.load(other_conn, chat["id"], user["id"])
+                    assert archive is not None
+                    await archive.delete(other_conn)
+                reply = [{"title": "Trip", "summary": "Plan", "ids": [m["id"] for m in messages]}]
+                return json.dumps(reply), {"total": 1, "input": 1, "output": 0}
+
+            monkeypatch.setattr(v2, "_fetch_segmentation", _delete_then_answer)
+            with pytest.raises(asyncpg.ForeignKeyViolationError):
+                await v2.run_group_messages(conn, chat_id=chat["id"], user_id=user["id"], model_name=MODELS["mistral"])
+
+    loop.run_until_complete(_run())
+    for table in ("general.chats", "general.chat_messages", "ai.message_groups"):
+        assert fetch_all(engine, f"SELECT id FROM {table}") == []
+    [request] = fetch_all(engine, "SELECT payload, meta FROM ai.requests")
+    assert request["payload"] is None and "chat_id" not in request["meta"]
 
 
 @pytest.mark.parametrize(
@@ -317,7 +356,7 @@ def test_segmentation_reruns_only_on_new_messages(loop, engine, monkeypatch, new
     async def _fake_fetch(*, messages, **_kwargs):
         sent.append([m["m"] for m in messages])
         reply = [{"title": "Trip", "summary": "Plan", "ids": [m["id"] for m in messages]}]
-        return json.dumps(reply), {"total": 1, "input": 1, "output": 0}, {}
+        return json.dumps(reply), {"total": 1, "input": 1, "output": 0}
 
     monkeypatch.setattr(v2, "_fetch_segmentation", _fake_fetch)
 

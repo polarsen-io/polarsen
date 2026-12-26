@@ -83,6 +83,12 @@ class MessageGroup(TableID):
     run_id: uuid.UUID | None = None
 
     @staticmethod
+    async def get_existing_ids(conn: asyncpg.Connection, group_ids: list[int]) -> set[int]:
+        """Return the subset of group_ids whose chat was not deleted."""
+        rows = await conn.fetch("SELECT id FROM ai.message_groups WHERE id = ANY($1)", group_ids)
+        return {row["id"] for row in rows}
+
+    @staticmethod
     async def set_is_processing(conn: asyncpg.Connection, group_ids: list[int]) -> None:
         """Set the chats as processing in the meta field."""
         await conn.execute(
@@ -234,16 +240,33 @@ class MistralGroupEmbeddings(TableID):
 
     @staticmethod
     async def bulk_save(conn: asyncpg.Connection, embeddings: list[MistralGroupEmbeddings]):
-        await insert_many(
-            conn,
-            "ai.mistral_group_embeddings",
-            [e.data for e in embeddings],
-            on_conflict="""
-                         ON CONFLICT (group_id) DO UPDATE SET
-                            embedding = EXCLUDED.embedding,
-                            last_processed_at = EXCLUDED.last_processed_at
-                         """,
-        )
+        """Save the embeddings of the groups that still exist: their chat may have been deleted meanwhile."""
+        async with conn.transaction():
+            # Chats first, as a deletion does: it waits for us, or we wait for it
+            rows = await conn.fetch(
+                """
+                SELECT mg.id
+                FROM ai.message_groups mg
+                JOIN general.chats c ON c.id = mg.chat_id
+                WHERE mg.id = ANY($1)
+                ORDER BY c.id
+                    FOR KEY SHARE OF c
+                """,
+                [e.group_id for e in embeddings],
+            )
+            existing = {row["id"] for row in rows}
+            if not existing:
+                return
+            await insert_many(
+                conn,
+                "ai.mistral_group_embeddings",
+                [e.data for e in embeddings if e.group_id in existing],
+                on_conflict="""
+                             ON CONFLICT (group_id) DO UPDATE SET
+                                embedding = EXCLUDED.embedding,
+                                last_processed_at = EXCLUDED.last_processed_at
+                             """,
+            )
 
     @staticmethod
     async def get_embedded_group_ids(conn: asyncpg.Connection, group_ids: list[int]) -> set[int]:
@@ -260,13 +283,14 @@ RequestType = Literal["chat", "embedding", "completion"]
 
 @dataclass
 class Requests(TableID):
+    """Usage of one AI call; never its prompt or answer, which hold chat content."""
+
     request_type: RequestType
     total_tokens: int
     user_id: int
     input_tokens: int = 0
     output_tokens: int = 0
     cached_tokens: int = 0
-    payload: dict | None = None
     meta: dict | None = None
     run_id: uuid.UUID | None = None
 
@@ -276,7 +300,6 @@ class Requests(TableID):
         request_type: RequestType,
         token: UsageToken,
         user_id: int,
-        payload: dict | None = None,
         meta: dict | None = None,
         run_id: uuid.UUID | None = None,
     ) -> Requests:
@@ -286,7 +309,6 @@ class Requests(TableID):
             input_tokens=token["input"],
             output_tokens=token["output"],
             cached_tokens=token.get("cached", 0),
-            payload=payload,
             meta=meta,
             run_id=run_id,
             user_id=user_id,

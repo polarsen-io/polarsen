@@ -26,6 +26,10 @@ class DuplicateUploadError(Exception):
     """Raised when the user already uploaded the same file."""
 
 
+class ChatBusyError(Exception):
+    """Raised when a chat cannot be deleted yet, as an upload is being processed."""
+
+
 class UserState(Enum):
     NORMAL = "normal"
     AWAITING_API_KEY = "awaiting_api_key"
@@ -110,6 +114,20 @@ class User:
             )
         _check_response(resp)
         self.api_keys[source] = api_key
+
+    async def delete_chat(self, chat_id: int) -> None:
+        """Delete one of the user's chats for good, and check that it is gone."""
+        async with AsyncSession() as session:
+            resp = await session.delete(
+                f"{API_URI}/chats/{chat_id}", params={"user_id": str(self.id)}, headers=api_headers()
+            )
+        if resp.status_code == HTTPStatus.CONFLICT:
+            raise ChatBusyError
+        if resp.status_code != HTTPStatus.NOT_FOUND:
+            _check_response(resp)
+        await self.refresh()
+        if any(chat["id"] == chat_id for chat in self.chats):
+            raise HTTPError(f"Chat {chat_id} is still there after its deletion")
 
     @staticmethod
     async def save_all_users():

@@ -46,7 +46,7 @@ async def fetch_agent_completion(
     random_seed: int | None = None,
     api_key: str | None = None,
     timeout: float = 60,
-) -> tuple[str, UsageToken, dict[str, object]]:
+) -> tuple[str, UsageToken]:
     """Fetch a completion from Mistral's agents endpoint via padwan-ai's MistralClient."""
     payload: dict[str, object] = {
         "agent_id": agent_id,
@@ -68,4 +68,4 @@ async def fetch_agent_completion(
         "input": usage["prompt_tokens"],
         "output": usage["completion_tokens"],
     }
-    return content, token, payload
+    return content, token
