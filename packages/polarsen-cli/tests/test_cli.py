@@ -278,3 +278,58 @@ def test_mcp_stdio_bridge_handles_rpc_notifications_and_errors():
     second_headers = fake.calls[1]["headers"]
     assert isinstance(first_headers, Mapping) and "text/event-stream" in first_headers["Accept"]
     assert isinstance(second_headers, Mapping) and second_headers["MCP-Protocol-Version"] == "2025-11-25"
+
+
+_LINK_BODY = (
+    b'{"provider":"slack","workspace_id":"T0TEAM","workspace_name":"Acme","account_id":"U0ASKER",'
+    b'"account_name":null,"linked":%s}'
+)
+
+
+@pytest.mark.parametrize(
+    "is_tty,answer,expected_exit,expected_confirms",
+    [
+        pytest.param(True, "y", None, [False, True], id="confirmed"),
+        pytest.param(True, "", 1, [False], id="default-is-no"),
+        pytest.param(True, "n", 1, [False], id="declined"),
+        pytest.param(False, "y", 1, [], id="no-terminal-no-link"),
+    ],
+)
+def test_link_shows_account_and_asks_before_linking(
+    monkeypatch, capsys, is_tty: bool, answer: str, expected_exit: int | None, expected_confirms: list[bool]
+):
+    """`polarsen link` names the chat account, and only a typed yes sends the confirming request."""
+    from polarsen_cli import cli as cli_module
+
+    fake = _FakeSession([_FakeResponse(200, _LINK_BODY % b"false"), _FakeResponse(200, _LINK_BODY % b"true")])
+    client = PolarsenClient(token=StoredToken(access_token="pls_link"), base_url="https://api.example", session=fake)
+    monkeypatch.setattr(cli_module, "_require_client", lambda _base_url=None: client)
+    monkeypatch.setattr("sys.stdin.isatty", lambda: is_tty)
+    monkeypatch.setattr("builtins.input", lambda _prompt="": answer)
+
+    with pytest.raises(SystemExit) if expected_exit else nullcontext():
+        cli_module._link("ABCD-EFGH-JKMN", base_url=None, pretty=False)
+
+    sent = [msgspec.json.decode(data) for call in fake.calls if isinstance(data := call["data"], bytes)]
+    assert [body["confirm"] for body in sent] == expected_confirms
+    captured = capsys.readouterr()
+    if is_tty:
+        assert "U0ASKER" in captured.err and "Acme (T0TEAM)" in captured.err
+    assert ('"linked":true' in captured.out) is (expected_exit is None)
+
+
+def test_client_lists_and_removes_links():
+    listing = (
+        b'[{"provider":"slack","workspace_id":"T0TEAM","workspace_name":"Acme","account_id":"U0ASKER",'
+        b'"account_name":null,"created_at":"2026-12-24T00:00:00Z"}]'
+    )
+    fake = _FakeSession([_FakeResponse(200, listing), _FakeResponse(200, b'{"status":"ok","message":"Removed"}')])
+    client = PolarsenClient(token=StoredToken(access_token="pls_links"), base_url="https://api.example", session=fake)
+    links = client.list_links()
+    assert [(link.provider, link.workspace_id, link.account_id) for link in links] == [("slack", "T0TEAM", "U0ASKER")]
+    # Identifiers are sent as path segments, never as a way to reach another route
+    assert client.remove_link("slack", "T0TEAM", "../tokens").status == "ok"
+    assert [(call["method"], call["url"]) for call in fake.calls] == [
+        ("GET", "https://api.example/v1/links"),
+        ("DELETE", "https://api.example/v1/links/slack/T0TEAM/..%2Ftokens"),
+    ]

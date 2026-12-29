@@ -43,6 +43,12 @@ if _mode in ("bot", "local"):
     logs.debug("Running in BOT mode")
     cli.add_command_group(bot_group)
 
+if _mode in ("slack", "local"):
+    from polarsen.slack_bot import slack_group
+
+    logs.debug("Running in SLACK mode")
+    cli.add_command_group(slack_group)
+
 if __name__ == "__main__":
     try:
         cli.run()

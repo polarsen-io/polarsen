@@ -11,6 +11,8 @@ __all__ = (
     "CreatedToken",
     "EmbeddingResult",
     "KeysStatus",
+    "Link",
+    "LinkResult",
     "Message",
     "MessagesPage",
     "SearchHit",
@@ -144,3 +146,21 @@ class CreatedToken(TokenInfo, frozen=True):
 class StatusResponse(msgspec.Struct, frozen=True):
     status: str
     message: str | None = None
+
+
+class LinkResult(msgspec.Struct, frozen=True):
+    provider: str
+    workspace_id: str
+    workspace_name: str | None
+    account_id: str
+    account_name: str | None
+    linked: bool
+
+
+class Link(msgspec.Struct, frozen=True):
+    provider: str
+    workspace_id: str
+    workspace_name: str | None
+    account_id: str
+    account_name: str | None
+    created_at: str

@@ -16,11 +16,16 @@ capture_exception = None
 
 _BOT_TOKEN_RE = re.compile(r"bot\d+(?::|%3[Aa])[A-Za-z0-9_-]+")
 _PAT_RE = re.compile(r"pls_[A-Za-z0-9_-]{16,}")
+# Bot, user, refresh and app-level tokens: xoxb-, xoxp-, xoxe-, xapp-, ...
+_SLACK_TOKEN_RE = re.compile(r"\b(xox[a-z]|xapp)-[A-Za-z0-9-]{8,}")
+# The path of a Slack hook (a slash command's response_url, a webhook) is the credential
+_SLACK_HOOK_RE = re.compile(r"(hooks\.slack(?:-gov)?\.com)/[^\s?#\"'<>]+")
 
 
 def _scrub_secrets(text: str) -> str:
-    """Replace Telegram bot tokens and personal API tokens in URLs or log messages."""
-    return _PAT_RE.sub("pls_<redacted>", _BOT_TOKEN_RE.sub("bot<redacted>", text))
+    """Replace Telegram, Slack and personal API tokens and Slack hook paths in URLs or log messages."""
+    text = _PAT_RE.sub("pls_<redacted>", _BOT_TOKEN_RE.sub("bot<redacted>", text))
+    return _SLACK_HOOK_RE.sub(r"\1/<redacted>", _SLACK_TOKEN_RE.sub(r"\1-<redacted>", text))
 
 
 def _strip_query(url: str) -> str:

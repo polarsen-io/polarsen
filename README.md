@@ -147,6 +147,45 @@ polarsen upload ./slack.zip --chat-type slack --chat general
 - **Never share an export made with `-export-token`:** its file links contain a credential. Polarsen removes such tokens from the messages it stores, but the ZIP itself still holds them.
 
 
+### Ask from Slack
+
+Polarsen can answer in Slack: send the app a direct message and it answers in a thread under it, or type `/polarsen ask <question>` in any conversation. Only you see the answer, and the app never reads or posts in a channel. It connects out to Slack over [Socket Mode](https://docs.slack.dev/apis/events-api/using-socket-mode), so your server needs no public URL. Slack history is not read through the app: import it from an export file.
+
+1. **Create the app.** At [api.slack.com/apps](https://api.slack.com/apps), choose *Create New App* > *From a manifest*, pick your workspace and paste [`infra/slack-manifest.yaml`](infra/slack-manifest.yaml). It asks for three scopes: `chat:write` (answer in your direct message), `commands` (receive `/polarsen`) and `im:history` (receive the direct messages sent to the app).
+2. **Get the two tokens** and put them in `infra/.env`:
+   - `SLACK_APP_TOKEN`: *Basic Information* > *App-Level Tokens* > *Generate Token and Scopes*, with the `connections:write` scope. It starts with `xapp-`.
+   - `SLACK_BOT_TOKEN`: *Install App* > *Install to Workspace*, then copy the *Bot User OAuth Token*. It starts with `xoxb-`.
+3. **Start the service.** It is behind a compose profile, so nothing changes until you ask for it:
+
+   ```bash
+   ./bin/start.sh --profile listener --profile slack up -d --build
+   ```
+
+4. **Link your account.** The app never creates a Polarsen account: it only answers Slack users who linked theirs. Send it any message and it replies with a one-time code, valid for 10 minutes. On a machine where the [CLI](packages/polarsen-cli/README.md) is logged in, run:
+
+   ```bash
+   polarsen link <CODE>
+   ```
+
+   The CLI shows the Slack workspace and user the code belongs to and asks you to confirm. Only confirm a code you asked for yourself: the linked Slack user can ask about all your chats. The token must have the `read`, `ask` and `tokens` scopes, no chat restriction and no expiry, because linking hands out standing `read` and `ask` access to every chat, as issuing a token would, and the link does not expire.
+
+   The link stays until it is removed, even if that token is revoked. `polarsen links list` shows the Slack users linked to your account and `polarsen links remove slack <workspace_id> <account_id>` removes one without going through Slack (the list needs the `read` scope, removal the `tokens` scope).
+
+   To check the link, send `/polarsen chats`: it lists your chats.
+
+| In Slack | What it does |
+|---|---|
+| a direct message | Answers from the current chat, in a thread under your message |
+| a reply in one of these threads | Answers in the same thread; the question is answered on its own, without the ones before |
+| `/polarsen ask <question>` | Answers from the current chat, in a message only you see. Slack does not allow commands in threads |
+| `/polarsen chats`, `/polarsen chats <id>` | Lists your chats, chooses the current one |
+| `/polarsen model`, `/polarsen model <name>` | Lists the models your keys allow, chooses one |
+| `/polarsen unlink` | Removes the link with your Polarsen account |
+| `/polarsen help` | Shows the commands |
+
+Questions use your own AI keys and the same rate limits as the `/v1` API. Keys are never typed in Slack: store them with `polarsen keys set <provider>`.
+
+
 ### Running tests  
 
 You can run the full test suite with:
