@@ -356,6 +356,28 @@ def test_publish_commands(refused: bool):
         assert all(c["description"] for c in commands)
 
 
+@pytest.mark.parametrize(
+    "user_id,url,refused,expected",
+    [
+        pytest.param(42, "https://x.test/app", False, "web_app", id="allowed"),
+        pytest.param(43, "https://x.test/app", False, "default", id="not-allowed"),
+        pytest.param(42, None, False, "default", id="no-address"),
+        pytest.param(42, "https://x.test/app", True, "web_app", id="refusal-does-not-stop-the-bot"),
+    ],
+)
+def test_publish_menu_button(monkeypatch, user_id: int, url: str | None, refused: bool, expected: str):
+    """Only an account allowed in gets the Mini App button, and only in its own chat."""
+    monkeypatch.setattr(bot, "MINI_APP_USERS", frozenset({42}))
+    monkeypatch.setattr(bot, "MINI_APP_URL", url)
+    body: dict[str, object] = {"ok": False, "error_code": 400, "description": "bad"} if refused else {"ok": True}
+    response = _FakeResponse(status_code=400 if refused else 200, content=msgspec.json.encode({"result": True} | body))
+    session = _FakeSession([response])
+    asyncio.run(bot._publish_menu_button(TelegramClient(_TOKEN, session=session), user_id))
+    [(_, payload, *_)] = session.calls
+    assert payload["chat_id"] == user_id
+    assert cast(dict[str, object], payload["menu_button"])["type"] == expected
+
+
 def test_callback_guards_and_rate_limit_error_handler(monkeypatch):
     user = User(telegram_id=1, id=1)
     saved: list[bool] = []

@@ -111,6 +111,8 @@ services:
       - PYTHONUNBUFFERED=1
       - BOT_TOKEN=${BOT_TOKEN:-}
       - API_URI=${API_URI:-http://api:5050}
+      - MINI_APP_URL=${MINI_APP_URL:-}
+      - MINI_APP_USERS=${MINI_APP_USERS:-}
       - INTERNAL_API_TOKEN=${INTERNAL_API_TOKEN:-dev-internal-api-token}
       - SENTRY_DSN=${SENTRY_DSN:-}
     command: [ "start", "-vv" ]

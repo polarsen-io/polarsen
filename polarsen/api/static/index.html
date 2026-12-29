@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Polarsen</title>
+<!-- Read on 2026-12-29: browsers refuse a newer file until it is read again and its hash updated -->
+<script src="https://telegram.org/js/telegram-web-app.js" integrity="sha384-Vfd/BDDodKSHihoWEYUp7viIzknmkv8bWNw7o3LJsq4ziOpCagWvXEZLJH5cAgh0" crossorigin="anonymous"></script>
+<link rel="stylesheet" href="/app/app.css">
+<script type="module" src="/app/app.js"></script>
+</head>
+<body>
+<main>
+<h1>Polarsen</h1>
+<p id="status" role="status"></p>
+<section id="trial" hidden>
+<label for="file" id="file-label"></label>
+<input type="file" id="file" accept=".json,application/json">
+<p id="file-result" role="status"></p>
+</section>
+<p id="device"></p>
+</main>
+</body>
+</html>

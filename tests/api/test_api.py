@@ -35,6 +35,8 @@ from tests.utils import generate_large_file
 FILE_1MB = generate_large_file(1 * 1024 * 1024)
 FILE_6MB = generate_large_file(6 * 1024 * 1024)
 PUBLIC_ROUTES = {"/version", "/health"}
+# Checks what Telegram signed instead of a token, see test_mini_app.py
+SIGN_IN_ROUTES = {"/v1/telegram/session"}
 
 
 def _internal_routes():
@@ -43,7 +45,7 @@ def _internal_routes():
     routes = [
         pytest.param(method.upper(), re.sub(r"{\w+}", "1", path), id=f"{method.upper()} {path}")
         for path, ops in sorted(app.openapi()["paths"].items())
-        if path not in PUBLIC_ROUTES
+        if path not in PUBLIC_ROUTES | SIGN_IN_ROUTES
         for method in sorted(ops)
     ]
     if not routes:
