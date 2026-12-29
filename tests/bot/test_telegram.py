@@ -1,5 +1,7 @@
 import asyncio
+import io
 import logging
+import zipfile
 from contextlib import nullcontext
 from dataclasses import dataclass, field
 from typing import cast
@@ -9,7 +11,9 @@ import niquests
 import pytest
 
 from polarsen.bot import bot
-from polarsen.bot.data import User, UserState, download_telegram_file
+from polarsen.bot import data as bot_data
+from polarsen.bot.data import FileTooBigError, User, UserState, download_telegram_file
+from polarsen.bot.sources import TELEGRAM_MAX_DOWNLOAD_BYTES
 from polarsen.bot.telegram import (
     TelegramBadRequest,
     TelegramClient,
@@ -280,7 +284,7 @@ def test_poll_offset_isolation_and_cancelled_poll_shutdown_ack():
                     message_id=1,
                     chat=TgChat(id=1),
                     date=1,
-                    document=TgDocument(file_id="f2", file_name="notes.txt", mime_type="text/plain"),
+                    document=TgDocument(file_id="f2", file_name="WhatsApp Chat with Ann.txt", mime_type="text/plain"),
                 ),
             ),
             "upload",
@@ -496,3 +500,151 @@ def test_client_repr_and_urllib3_level_hide_token():
     client = TelegramClient(_TOKEN, session=_FakeSession([]))
     assert _TOKEN not in repr(client)
     assert logging.getLogger("urllib3._async.connectionpool").getEffectiveLevel() >= logging.ERROR
+
+
+def _zip_bytes(members: dict[str, bytes]) -> bytes:
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        for name, content in members.items():
+            archive.writestr(name, content)
+    return buffer.getvalue()
+
+
+_WHATSAPP_TXT = "12/01/2024, 10:00 - Ann: hello\n13/01/2024, 9:05\u202fPM - Bob: hi\n".encode()
+_TELEGRAM_JSON = b'{"name": "Trip", "type": "private_group", "id": 1, "messages": []}'
+_GET_FILE_OK = _FakeResponse(200, msgspec.json.encode({"ok": True, "result": {"file_id": "f", "file_path": "d/f"}}))
+_TOO_BIG = _FakeResponse(
+    400, msgspec.json.encode({"ok": False, "error_code": 400, "description": "Bad Request: file is too big"})
+)
+
+
+@pytest.mark.parametrize(
+    "filename,content,file_size,get_file,expected_upload,expected_reply",
+    [
+        pytest.param(
+            "WhatsApp Chat with Ann.txt",
+            _WHATSAPP_TXT,
+            60,
+            _GET_FILE_OK,
+            ("whatsapp", "text/plain"),
+            "History received",
+            id="whatsapp-txt",
+        ),
+        pytest.param(
+            "WhatsApp Chat - Ann.zip",
+            _zip_bytes({"_chat.txt": b"[12/01/2024, 10:00:00] Ann: hello\n", "1.jpg": b"x"}),
+            None,
+            _GET_FILE_OK,
+            ("whatsapp", "application/zip"),
+            "History received",
+            id="whatsapp-zip",
+        ),
+        pytest.param(
+            "result.json",
+            _TELEGRAM_JSON,
+            70,
+            _GET_FILE_OK,
+            ("telegram", "application/json"),
+            "History received",
+            id="telegram-json",
+        ),
+        pytest.param(
+            "WhatsApp Chat with Ann.txt",
+            _TELEGRAM_JSON,
+            70,
+            _GET_FILE_OK,
+            ("telegram", "application/json"),
+            "History received",
+            id="content-wins-over-name",
+        ),
+        pytest.param(
+            "data.json", b'{"users": []}', 13, _GET_FILE_OK, None, "neither a Telegram export", id="other-json"
+        ),
+        pytest.param(
+            "notes.txt", b"shopping list\n", 14, _GET_FILE_OK, None, "neither a Telegram export", id="other-text"
+        ),
+        pytest.param(
+            "slack.zip",
+            _zip_bytes({"users.json": b"[]"}),
+            None,
+            _GET_FILE_OK,
+            None,
+            "neither a Telegram export",
+            id="other-zip",
+        ),
+        pytest.param("_chat.txt", _WHATSAPP_TXT, 60, _GET_FILE_OK, None, "chat name", id="whatsapp-without-chat-name"),
+        pytest.param(
+            "WhatsApp Chat - Ann.zip",
+            b"",
+            TELEGRAM_MAX_DOWNLOAD_BYTES + 1,
+            None,
+            None,
+            "over 20 MB",
+            id="too-big-announced-size",
+        ),
+        pytest.param("WhatsApp Chat - Ann.zip", b"", None, _TOO_BIG, None, "over 20 MB", id="too-big-get-file"),
+        pytest.param(
+            "WhatsApp Chat - Ann.zip",
+            FileTooBigError("big"),
+            None,
+            _GET_FILE_OK,
+            None,
+            "over 20 MB",
+            id="too-big-while-downloading",
+        ),
+    ],
+)
+def test_file_upload_detects_source(
+    monkeypatch, filename, content, file_size, get_file, expected_upload, expected_reply
+):
+    user = User(telegram_id=1, id=5)
+    uploads: list[tuple[str, str, str, bytes]] = []
+
+    async def _load_user(_tg_user: TgUser) -> User:
+        return user
+
+    async def _fetch(url: str, max_bytes: int) -> bytes:
+        assert max_bytes == TELEGRAM_MAX_DOWNLOAD_BYTES
+        if isinstance(content, Exception):
+            raise content
+        return content
+
+    async def _upload(data: bytes, user_id: int, filename: str, mime_type: str, chat_type: str):
+        uploads.append((filename, chat_type, mime_type, data))
+
+    monkeypatch.setattr(User, "load_user", staticmethod(_load_user))
+    monkeypatch.setattr(bot, "fetch_telegram_file", _fetch)
+    monkeypatch.setattr(bot, "upload_chat", _upload)
+
+    session = _FakeSession([r for r in (get_file, _ok_msg()) if r is not None])
+    client = TelegramClient(_TOKEN, session=session)
+    update = TgUpdate(
+        update_id=1,
+        message=TgMessage(
+            message_id=1,
+            chat=TgChat(id=1),
+            date=1,
+            from_=TgUser(id=1),
+            document=TgDocument(file_id="f", file_name=filename, file_size=file_size),
+        ),
+    )
+    asyncio.run(bot.handle_file_upload(client, update))
+
+    assert [(u[1], u[2]) for u in uploads] == ([expected_upload] if expected_upload else [])
+    replies = [str(call[1]["text"]) for call in session.calls if call[0].endswith("/sendMessage")]
+    assert len(replies) == 1 and expected_reply in replies[0]
+    assert _TOKEN not in "".join(replies)
+
+
+def test_fetch_telegram_file_stops_over_the_limit(monkeypatch):
+    async def _chunks():
+        for _ in range(10):
+            yield b"x" * 10
+
+    async def _download(_session, _url: str, chunk_size: int = -1):
+        return _chunks(), None
+
+    monkeypatch.setattr(bot_data, "download_telegram_file", _download)
+    assert asyncio.run(bot_data.fetch_telegram_file("https://example.invalid/f", 100)) == b"x" * 100
+    with pytest.raises(FileTooBigError):
+        asyncio.run(bot_data.fetch_telegram_file("https://example.invalid/f", 99))

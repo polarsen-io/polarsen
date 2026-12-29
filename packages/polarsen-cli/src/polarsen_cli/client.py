@@ -1,3 +1,4 @@
+import mimetypes
 from collections.abc import Mapping, MutableMapping, Sequence
 from pathlib import Path
 from typing import BinaryIO, Protocol, cast
@@ -31,8 +32,8 @@ __all__ = ("DEFAULT_ASK_MODEL", "PolarsenAPIError", "PolarsenClient")
 DEFAULT_ASK_MODEL = "gpt-6-luna"
 
 _DEFAULT_TIMEOUT = 60.0
-# MIME type sent for an export when none is given
-_DEFAULT_MIME_TYPES: dict[str, str] = {"slack": "application/zip"}
+# MIME type of the sources with a single export format; the others are guessed from the file name
+_DEFAULT_MIME_TYPES: dict[str, str] = {"telegram": "application/json", "slack": "application/zip"}
 
 
 def _origin(url: str) -> tuple[str, str, int]:
@@ -251,7 +252,12 @@ class PolarsenClient:
         resolved = path.expanduser()
         if not resolved.is_file():
             raise FileNotFoundError(f"Upload file not found: {resolved}")
-        resolved_mime = mime_type or _DEFAULT_MIME_TYPES.get(chat_type, "application/json")
+        resolved_mime = (
+            mime_type
+            or _DEFAULT_MIME_TYPES.get(chat_type)
+            or mimetypes.guess_type(resolved.name)[0]
+            or "application/octet-stream"
+        )
         # Stream an open binary file and let niquests compute HTTP framing (never emit Content-Length + chunked).
         with resolved.open("rb") as handle:
             resp = self._raw_request(

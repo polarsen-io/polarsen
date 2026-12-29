@@ -222,10 +222,14 @@ def _ask(
 
 @cli.command("upload", help="Upload a chat export file for ingestion")
 def _upload(
-    file_path: Path = Option(..., help="Path to export file (e.g. Telegram result.json or a Slack export ZIP)"),
+    file_path: Path = Option(
+        ..., help="Path to export file (Telegram result.json, Slack export ZIP, WhatsApp .txt or .zip)"
+    ),
     filename: str | None = Option(None, "--filename", help="Override upload filename"),
-    chat_type: str = Option("telegram", "--chat-type", help="Archive chat type: telegram or slack"),
-    mime_type: str | None = Option(None, "--mime-type", help="Upload MIME type (default depends on --chat-type)"),
+    chat_type: str = Option("telegram", "--chat-type", help="Archive chat type: telegram, slack or whatsapp"),
+    mime_type: str | None = Option(
+        None, "--mime-type", help="Upload MIME type (default depends on --chat-type and the file name)"
+    ),
     # piou only accumulates a repeated flag for a plain list type
     chats: list[str] = Option(
         [], "--chat", help="Conversation to import from a Slack export, by name or code (repeatable, '*' for all)"

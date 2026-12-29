@@ -1,6 +1,6 @@
 [fr]
 start_message = """\
-Bienvenue ! Polarsen retrouve ce qui s'est dit dans vos groupes Telegram : posez une question, il répond et montre les messages d'origine.
+Bienvenue ! Polarsen retrouve ce qui s'est dit dans vos groupes Telegram et WhatsApp : posez une question, il répond et montre les messages d'origine.
 
 1. Envoyez l'historique d'un groupe. /add_chat explique comment l'obtenir.
 2. Ajoutez une clé IA avec /select_ai.
@@ -9,7 +9,7 @@ Bienvenue ! Polarsen retrouve ce qui s'est dit dans vos groupes Telegram : posez
 Le texte de vos messages est envoyé à Mistral et à votre fournisseur d'IA. En savoir plus : polarsen.io/privacy"""
 stop_message = "Merci d'avoir utilisé le bot Polarsen !"
 help_message = """\
-/add_chat : envoyer l'historique d'un groupe
+/add_chat : envoyer l'historique d'un groupe Telegram ou WhatsApp
 /list_chats : voir vos groupes et leur état
 /select_chats : choisir le groupe à interroger
 /select_ai : choisir l'IA et ajouter sa clé
@@ -58,7 +58,11 @@ feedback_do_not_know_btn = "Je ne sais pas"
 feedback_received = "Merci pour votre retour !"
 show_question_context_btn = "Afficher le contexte de la question"
 upload_chat = """\
-Envoyez ici l'export de votre groupe. Pour le créer, sur un ordinateur :
+Envoyez ici l'export de votre groupe.
+
+WhatsApp : dans la discussion, choisissez « Exporter la discussion », « Sans médias », puis partagez le fichier à ce bot.
+
+Telegram, sur un ordinateur :
 
 1. Installez Telegram Desktop (desktop.telegram.org) et ouvrez le groupe.
 2. Menu ⋮ en haut à droite, puis « Export chat history ».
@@ -66,8 +70,8 @@ Envoyez ici l'export de votre groupe. Pour le créer, sur un ordinateur :
 4. Choisissez le format « Machine-readable JSON », puis exportez.
 5. Envoyez ici le fichier result.json.
 
-Mettez tout l'historique dans un seul fichier de 20 Mo maximum."""
-upload_not_json = "Ce fichier n'est pas un export JSON. Refaites l'export en choisissant le format « Machine-readable JSON ». /add_chat explique comment faire."
+Un seul fichier par groupe, de 20 Mo maximum."""
+upload_unsupported = "Ce fichier n'est pas un export Telegram au format « Machine-readable JSON », ni un export WhatsApp (.txt ou .zip). /add_chat explique comment faire."
 upload_duplicate = "Vous avez déjà envoyé ce fichier. /list_chats indique où il en est."
 upload_too_big = "Ce fichier dépasse 20 Mo, la limite de Telegram pour les bots. Décochez les photos et les autres médias, ou choisissez une période plus courte."
 upload_chat_error = "Veuillez envoyer un fichier de chat valide."
@@ -76,7 +80,7 @@ Historique reçu. Son traitement peut prendre de quelques minutes à plusieurs h
 /list_chats indique quand le groupe est prêt."""
 upload_needs_ai_key = "Ce groupe ne sera indexé qu'après l'ajout d'une clé IA : utilisez /select_ai, choisissez un fournisseur puis un modèle, et envoyez votre clé. La clé d'un seul fournisseur suffit."
 delete_chat = "Quel groupe voulez-vous supprimer ?"
-delete_chat_confirm = "Supprimer « {chat} » de Polarsen ? Sa copie des messages, les fichiers envoyés et vos questions à son sujet seront effacés définitivement. Vos anciennes questions et vos fichiers en échec que Polarsen ne peut relier à aucun groupe le seront aussi. Rien ne change dans Telegram."
+delete_chat_confirm = "Supprimer « {chat} » de Polarsen ? Sa copie des messages, les fichiers envoyés et vos questions à son sujet seront effacés définitivement. Vos anciennes questions et vos fichiers en échec que Polarsen ne peut relier à aucun groupe le seront aussi. Rien ne change dans l'application d'origine."
 delete_chat_btn = "Supprimer définitivement"
 delete_chat_done = "« {chat} » est supprimé de Polarsen. Les copies de sauvegarde s'effacent d'elles-mêmes en quelques semaines."
 delete_chat_busy = "Le groupe n'est pas encore supprimé : un de vos fichiers est en attente ou en cours de traitement. Réessayez dans quelques minutes avec /delete_chat."
@@ -99,7 +103,7 @@ status_processing = "En cours de traitement"
 
 [en]
 start_message = """\
-Welcome! Polarsen finds what was said in your Telegram groups: ask a question, and it answers and shows the original messages.
+Welcome! Polarsen finds what was said in your Telegram and WhatsApp groups: ask a question, and it answers and shows the original messages.
 
 1. Send a group's history. /add_chat explains how to get it.
 2. Add an AI key with /select_ai.
@@ -108,7 +112,7 @@ Welcome! Polarsen finds what was said in your Telegram groups: ask a question, a
 The text of your messages is sent to Mistral and to your AI provider. Learn more: polarsen.io/privacy"""
 stop_message = "Thanks for using Polarsen bot!"
 help_message = """\
-/add_chat: send a group's history
+/add_chat: send a Telegram or WhatsApp group's history
 /list_chats: see your groups and their state
 /select_chats: pick the group to ask about
 /select_ai: pick the AI and add its key
@@ -157,7 +161,11 @@ feedback_do_not_know_btn = "I don't know"
 feedback_received = "Thank you for your feedback!"
 show_question_context_btn = "Show question context"
 upload_chat = """\
-Send your group's export here. To create it, on a computer:
+Send your group's export here.
+
+WhatsApp: in the chat, choose "Export chat", "Without media", then share the file with this bot.
+
+Telegram, on a computer:
 
 1. Install Telegram Desktop (desktop.telegram.org) and open the group.
 2. Open the ⋮ menu at the top right, then "Export chat history".
@@ -165,8 +173,8 @@ Send your group's export here. To create it, on a computer:
 4. Choose the "Machine-readable JSON" format, then export.
 5. Send the result.json file here.
 
-Put the whole history in one file of 20 MB at most."""
-upload_not_json = "This file is not a JSON export. Export again and choose the \"Machine-readable JSON\" format. /add_chat explains how."
+One file per group, of 20 MB at most."""
+upload_unsupported = "This file is neither a Telegram export in the \"Machine-readable JSON\" format nor a WhatsApp export (.txt or .zip). /add_chat explains how."
 upload_duplicate = "You already sent this file. /list_chats says where it stands."
 upload_too_big = "This file is over 20 MB, Telegram's limit for bots. Untick photos and other media, or choose a shorter period."
 upload_chat_error = "Please upload a valid chat file."
@@ -175,7 +183,7 @@ History received. Processing it can take from a few minutes to several hours.
 /list_chats says when the group is ready."""
 upload_needs_ai_key = "This chat will only be indexed once you add an AI key: use /select_ai, choose a provider and a model, then send your key. A key from any one provider is enough."
 delete_chat = "Which group do you want to delete?"
-delete_chat_confirm = "Delete \"{chat}\" from Polarsen? Its copy of the messages, the files you sent and your questions about it will be erased for good. So will older questions and failed files of yours that Polarsen can't link to any group. Nothing changes in Telegram."
+delete_chat_confirm = "Delete \"{chat}\" from Polarsen? Its copy of the messages, the files you sent and your questions about it will be erased for good. So will older questions and failed files of yours that Polarsen can't link to any group. Nothing changes in the original app."
 delete_chat_btn = "Delete for good"
 delete_chat_done = "\"{chat}\" is deleted from Polarsen. Backup copies disappear on their own within a few weeks."
 delete_chat_busy = "The group is not deleted yet: one of your files is waiting or being processed. Try again in a few minutes with /delete_chat."
