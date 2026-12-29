@@ -159,6 +159,7 @@ class User:
 class Question:
     question: str
     user_id: int
+    chat_id: int
     meta: dict | None
     feedback: str | None = None
 
@@ -169,6 +170,7 @@ class Question:
             "meta": self.meta,
             "feedback": self.feedback,
             "user_id": self.user_id,
+            "chat_id": self.chat_id,
         }
 
     async def save(self, conn: asyncpg.Connection) -> int:

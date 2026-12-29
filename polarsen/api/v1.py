@@ -641,7 +641,7 @@ async def ask_user_chat(
             conn=conn, chat_id=chat_id, question=body.question, user=chat_username, limit=body.limit
         )
     meta = await conn.fetchval("SELECT meta FROM general.users WHERE id = $1", auth.user_id)
-    question_id = await QuestionDB(question=body.question, user_id=auth.user_id, meta=meta).save(conn)
+    question_id = await QuestionDB(question=body.question, user_id=auth.user_id, chat_id=chat_id, meta=meta).save(conn)
     results: list[EmbeddingResult] = [
         {
             "summary": result["summary"],

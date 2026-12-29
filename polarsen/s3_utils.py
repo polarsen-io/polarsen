@@ -177,8 +177,13 @@ async def s3_delete_object(
             "Key": key,
         },
     )
-    resp = await client.delete(url)
-    resp.raise_for_status()
+    try:
+        resp = await client.delete(url)
+        resp.raise_for_status()
+    except niquests.RequestException as e:
+        # The original error quotes the signed URL, which holds the file name
+        reason = type(e).__name__ if e.response is None else e.response.status_code
+        raise HTTPError(f"S3 delete_object failed ({reason})", response=e.response) from None
     return resp
 
 

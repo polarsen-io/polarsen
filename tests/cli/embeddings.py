@@ -1,4 +1,5 @@
 import datetime as dt
+import json
 import unittest.mock
 from contextlib import nullcontext
 
@@ -6,6 +7,8 @@ import psycopg
 import pytest
 from tracktolib.pg_sync import fetch_all, insert_many
 
+from polarsen import env
+from polarsen.db import ChatArchive
 from tests.conftest import PG_URL
 from tests.data.db import (
     DEFAULT_DATETIME,
@@ -20,9 +23,11 @@ from tests.data.db import (
 )
 
 
-def _insert_message_groups(engine: psycopg.Connection, group_meta: dict | None = None, nb_users: int = 2):
+def _insert_message_groups(
+    engine: psycopg.Connection, group_meta: dict | None = None, nb_users: int = 2, nb_chats: int = 1
+):
     users = sorted((gen_user() for _ in range(nb_users)), key=lambda u: u["id"])
-    chats = [gen_chat(created_by=u["id"]) for u in users]
+    chats = [gen_chat(created_by=u["id"]) for u in users for _ in range(nb_chats)]
     with engine.cursor() as cur:
         insert_many(cur, "general.users", users)
         insert_many(cur, "general.chats", chats)
@@ -55,6 +60,20 @@ def _insert_message_groups(engine: psycopg.Connection, group_meta: dict | None =
         insert_many(cur, "general.chat_messages", messages)
         insert_many(cur, "ai.message_group_chats", links)
     engine.commit()
+
+
+_GROUPS_QUERY = """
+    SELECT g.id, g.chat_id, g.title, c.created_by AS user_id
+    FROM ai.message_groups g
+    JOIN general.chats c ON c.id = g.chat_id
+    ORDER BY g.title
+"""
+
+
+def _saved_embeddings(engine: psycopg.Connection) -> dict[int, set[int]]:
+    """Map each group to the distinct numbers of its vector."""
+    rows = fetch_all(engine, "SELECT group_id, embedding::text AS embedding FROM ai.mistral_group_embeddings")
+    return {row["group_id"]: set(json.loads(row["embedding"])) for row in rows}
 
 
 @pytest.mark.parametrize(
@@ -95,38 +114,32 @@ def test_embeddings_listener(loop, engine, monkeypatch, seed, group_meta, error,
     assert [g["meta"]["embeddings_status"] if g["meta"] else None for g in groups] == expected_statuses
 
 
-def test_gen_groups_embeddings_mixed_users(monkeypatch):
+def test_gen_groups_embeddings_mixed_users(loop, engine, monkeypatch):
     """Regression: interleaved multi-user batches group by user_id and map each group to its own embedding."""
-    import asyncio
-    from typing import cast
-    import asyncpg
-    from polarsen.ai.embeddings import EmbeddingGroup, gen_groups_embeddings
-
-    saved: list[tuple[int, list[float]]] = []
-    request_users: list[int] = []
+    _insert_message_groups(engine, nb_users=2, nb_chats=2)
+    first, second, third, fourth = fetch_all(engine, _GROUPS_QUERY)
+    engine.commit()
 
     async def fake_fetch(inputs, **_kwargs):
-        return [[float(ord(text[0]))] * 4 for text in inputs], {"total": 1, "input": 1, "output": 0}
-
-    async def fake_bulk_save(_conn, embeddings):
-        saved.extend((e.group_id, e.embedding) for e in embeddings)
-
-    async def fake_req_save(self, _conn):
-        request_users.append(self.user_id)
+        return [[float(text[1])] * 1024 for text in inputs], {"total": 1, "input": 1, "output": 0}
 
     monkeypatch.setattr("polarsen.ai.embeddings.mistral.fetch_embeddings", fake_fetch)
-    monkeypatch.setattr("polarsen.ai.embeddings.MistralGroupEmbeddings.bulk_save", staticmethod(fake_bulk_save))
-    monkeypatch.setattr("polarsen.ai.embeddings.Requests.save", fake_req_save)
+    from polarsen.ai.embeddings import EmbeddingGroup, gen_groups_embeddings
+    from polarsen.pg import get_conn
 
-    groups: list[EmbeddingGroup] = [
-        {"id": 10, "title": "a", "summary": "s", "messages": ["m1"], "user_id": 1},
-        {"id": 20, "title": "b", "summary": "s", "messages": ["m2"], "user_id": 2},
-        {"id": 30, "title": "c", "summary": "s", "messages": ["m3"], "user_id": 1},
-    ]
+    async def _run():
+        async with get_conn(PG_URL) as conn:
+            batch: list[EmbeddingGroup] = [
+                {"id": g["id"], "title": g["title"], "summary": "s", "messages": ["m"], "user_id": g["user_id"]}
+                for g in (first, third, second, fourth)
+            ]
+            await gen_groups_embeddings(conn, batch)
 
-    asyncio.run(gen_groups_embeddings(cast(asyncpg.Connection, unittest.mock.MagicMock()), groups))
-    assert saved == [(10, [float(ord("a"))] * 4), (30, [float(ord("c"))] * 4), (20, [float(ord("b"))] * 4)]
-    assert request_users == [1, 2]
+    loop.run_until_complete(_run())
+    groups = (first, second, third, fourth)
+    assert _saved_embeddings(engine) == {group["id"]: {int(group["title"][1])} for group in groups}
+    requests = fetch_all(engine, "SELECT user_id FROM ai.requests ORDER BY id")
+    assert [r["user_id"] for r in requests] == [first["user_id"], third["user_id"]]
 
 
 @pytest.mark.parametrize(
@@ -191,3 +204,44 @@ def test_embeddings_partial_user_failure_only_charges_failing_user(loop, engine,
     rows = fetch_all(engine, "SELECT meta FROM ai.message_groups ORDER BY id")
     assert [r["meta"].get("embeddings_status") for r in rows] == ["done", "error", None]
     assert [r["meta"].get("attempts") for r in rows] == [None, 1, None]
+
+
+@pytest.mark.parametrize(
+    "nb_users,nb_chats,expected_sent",
+    [
+        pytest.param(1, 2, ["t0", "t1"], id="same-owner-same-request"),
+        pytest.param(2, 1, ["t0"], id="next-owner-not-sent-yet"),
+    ],
+)
+def test_chat_deleted_while_embedded(loop, engine, monkeypatch, nb_users, nb_chats, expected_sent):
+    """Deleting a chat costs nothing to the others in its batch, even on their last attempt."""
+    _insert_message_groups(engine, {"attempts": env.MAX_INGESTION_RETRIES - 1}, nb_users=nb_users, nb_chats=nb_chats)
+    first, second = fetch_all(engine, _GROUPS_QUERY)
+    engine.commit()
+    # In one request, delete the first: a vector saved by position would then be the wrong one
+    deleted, kept = (first, second) if nb_users == 1 else (second, first)
+    sent: list[list[str]] = []
+
+    from polarsen.cli.listener import process_embeddings_worker
+    from polarsen.pg import get_conn, get_pool
+
+    async def _delete_then_embed(inputs, **_kwargs):
+        sent.append([text[:2] for text in inputs])
+        async with get_conn(PG_URL) as conn, conn.transaction():
+            archive = await ChatArchive.load(conn, deleted["chat_id"], deleted["user_id"])
+            assert archive is not None
+            await archive.delete(conn)
+        return [[float(text[1])] * 1024 for text in inputs], {"total": 1, "input": 1, "output": 0}
+
+    monkeypatch.setattr("polarsen.ai.embeddings.mistral.fetch_embeddings", _delete_then_embed)
+
+    async def _run():
+        async with get_pool(PG_URL) as pool:
+            await process_embeddings_worker(pool=pool, worker_id=0, sleep_no_data=0, run_forever=False)
+
+    loop.run_until_complete(_run())
+
+    assert sent == [expected_sent]
+    [group] = fetch_all(engine, "SELECT id, meta FROM ai.message_groups")
+    assert group["id"] == kept["id"] and group["meta"]["embeddings_status"] == "done"
+    assert _saved_embeddings(engine) == {kept["id"]: {int(kept["title"][1])}}

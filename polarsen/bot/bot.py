@@ -8,7 +8,16 @@ from typing import TypeGuard
 from niquests import AsyncSession
 
 from polarsen.logs import logs
-from .data import DuplicateUploadError, MissingApiKeyError, User, UserState, ask_question, give_feedback, upload_chat
+from .data import (
+    ChatBusyError,
+    DuplicateUploadError,
+    MissingApiKeyError,
+    User,
+    UserState,
+    ask_question,
+    give_feedback,
+    upload_chat,
+)
 from .env import API_URI, api_headers
 from .html import escape_html, sanitize_html, split_html, tg_len
 from .intl import TranslateFn, i18n
@@ -36,6 +45,7 @@ _MAX_PARTS_PER_RESULT = 3
 # Telegram does not let bots download larger files
 _MAX_UPLOAD_BYTES = 20 * 1024 * 1024
 _FAILED_UPLOAD_SHOWN = dt.timedelta(days=7)
+_CONFIRM_SUFFIX = "-yes"
 
 
 @handle_errors
@@ -272,6 +282,20 @@ async def list_chats_handler(client: TelegramClient, update: TgUpdate) -> None:
 
 
 @handle_errors
+async def delete_chat_handler(client: TelegramClient, update: TgUpdate) -> None:
+    """Handle the /delete_chat command."""
+    if not update.effective_user or not update.message:
+        return
+    user = await User.load_user(update.effective_user)
+    if not user.chats:
+        await client.reply(update.message, user.t("no_chats"))
+        return
+    rows = [[(_fmt_chat_name(chat, user.chats), CallbackPrefix.delete.value + str(chat["id"]))] for chat in user.chats]
+    rows.append([(user.t("cancel_btn"), CallbackPrefix.cancel.value)])
+    await client.reply(update.message, user.t("delete_chat"), reply_markup=inline_keyboard(rows))
+
+
+@handle_errors
 async def select_ai_handler(client: TelegramClient, update: TgUpdate) -> None:
     """Handle the /select_ai command."""
     if not update.effective_user or not update.message:
@@ -356,6 +380,10 @@ async def handle_callback_queries(client: TelegramClient, update: TgUpdate) -> N
                 user.state = UserState.AWAITING_API_KEY
             else:
                 logs.warning("Query message is not accessible, cannot reply with API key request.")
+    elif query.data.startswith(CallbackPrefix.delete.value):
+        if _is_accessible_message(query.message):
+            text, markup = await _delete_chat(user, query.data.removeprefix(CallbackPrefix.delete.value))
+            await client.edit_message_text(query.message.chat.id, query.message.message_id, text, reply_markup=markup)
     elif query.data.startswith(CallbackPrefix.chat.value):
         raw_chat_id = query.data.removeprefix(CallbackPrefix.chat.value)
         if not raw_chat_id.isdigit():
@@ -482,6 +510,7 @@ class CallbackPrefix(Enum):
     feedback = "feedback-"
     cancel = "cancel"
     show_context = "showcontext-"
+    delete = "delete-"
 
 
 async def _reply_chat_list(client: TelegramClient, message: TgMessage, user: User) -> None:
@@ -490,6 +519,33 @@ async def _reply_chat_list(client: TelegramClient, message: TgMessage, user: Use
         await client.reply(message, user.t("no_chats"))
         return
     await client.reply(message, html, parse_mode="HTML")
+
+
+def _fmt_chat_name(chat: Chat, chats: list[Chat]) -> str:
+    """Name a chat with the date of its last message, and its id when another of `chats` has both in common."""
+    label = f"{chat['name']} ({chat['cutoff_date']})" if chat["cutoff_date"] else chat["name"]
+    is_twin = any(
+        c["id"] != chat["id"] and (c["name"], c["cutoff_date"]) == (chat["name"], chat["cutoff_date"]) for c in chats
+    )
+    return f"{label} #{chat['id']}" if is_twin else label
+
+
+async def _delete_chat(user: User, data: str) -> tuple[str, ReplyMarkup | None]:
+    """Ask to confirm the deletion of the chat id in `data`, or delete it when `data` ends with the confirmation."""
+    raw_chat_id = data.removesuffix(_CONFIRM_SUFFIX)
+    chat = next((c for c in user.chats if str(c["id"]) == raw_chat_id), None)
+    if chat is None:
+        return user.t("delete_chat_missing"), None
+    name = _fmt_chat_name(chat, user.chats)
+    if raw_chat_id == data:
+        confirm = CallbackPrefix.delete.value + raw_chat_id + _CONFIRM_SUFFIX
+        rows = [[(user.t("delete_chat_btn"), confirm)], [(user.t("cancel_btn"), CallbackPrefix.cancel.value)]]
+        return user.t("delete_chat_confirm").format(chat=name), inline_keyboard(rows)
+    try:
+        await user.delete_chat(chat["id"])
+    except ChatBusyError:
+        return user.t("delete_chat_busy"), None
+    return user.t("delete_chat_done").format(chat=name), None
 
 
 async def _select_chat(user: User) -> tuple[str, ReplyMarkup]:
@@ -549,6 +605,7 @@ _COMMAND_HANDLERS: dict[str, HandlerFn] = {
     "select_ai": select_ai_handler,
     "add_chat": upload_chat_handler,
     "ask": ask_handler,
+    "delete_chat": delete_chat_handler,
 }
 
 

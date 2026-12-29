@@ -7,7 +7,7 @@ import msgspec
 from rich.progress import track
 
 from polarsen.common.models import mistral
-from polarsen.db import MistralGroupEmbeddings, Requests
+from polarsen.db import MessageGroup, MistralGroupEmbeddings, Requests
 from polarsen.logs import logs
 
 __all__ = (
@@ -87,6 +87,11 @@ async def gen_groups_embeddings(
     sorted_groups = sorted(groups, key=lambda g: g["user_id"])
     for user_id, user_groups in itertools.groupby(sorted_groups, key=lambda g: g["user_id"]):
         user_groups_list = list(user_groups)
+        # An earlier user's request may have taken a while: never send the text of a chat deleted meanwhile
+        existing = await MessageGroup.get_existing_ids(conn, [group["id"] for group in user_groups_list])
+        user_groups_list = [group for group in user_groups_list if group["id"] in existing]
+        if not user_groups_list:
+            continue
         all_inputs = [_get_embed_input_from_group(group) for group in user_groups_list]
         try:
             embeddings, tokens = await mistral.fetch_embeddings(

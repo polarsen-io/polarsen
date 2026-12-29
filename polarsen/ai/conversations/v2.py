@@ -127,7 +127,7 @@ async def _fetch_segmentation(
     disable_thinking: bool = True,
     api_key: str | None = None,
     timeout: float = 60,
-) -> tuple[str, UsageToken, dict]:
+) -> tuple[str, UsageToken]:
     """Fetch conversation segmentation JSON from the configured LLM provider via padwan-ai."""
     system_prompt = _PROMPT.format(lang=lang or _MESSAGES_LANG, nb_min_messages=min(NB_MIN_MESSAGES, len(messages)))
     msg_text = "[MESSAGES]" + json.dumps(messages) + "[/MESSAGES]"
@@ -166,7 +166,7 @@ async def _fetch_segmentation(
             candidates = data.get("candidates") or []
             parts = candidates[0].get("content", {}).get("parts", []) if candidates else []
             content = "".join(p.get("text", "") for p in parts if not p.get("thought"))
-            return content, token, dict(body)
+            return content, token
 
         extra_params: dict[str, object] | None = None
         if isinstance(client, (OpenAIClient, GrokClient, MistralClient)):
@@ -183,13 +183,7 @@ async def _fetch_segmentation(
         content = chat_resp["content"]
         if content is None:
             raise ValueError(f"Empty response from model {model_name!r}")
-        payload: dict[str, object] = {
-            "model": model_name,
-            "messages": chat_messages,
-            "temperature": client.temperature,
-            **(extra_params or {}),
-        }
-        return content, token, payload
+        return content, token
 
 
 class ConversationSegResult(TypedDict):
@@ -231,7 +225,7 @@ async def apply_conversation_segmentation(
     )
     start = time.time()
     agent_id = mistral.MISTRAL_AGENTS[agent_name] if (source == "mistral" and agent_name) else None
-    resp, token, payload = await _fetch_segmentation(
+    resp, token = await _fetch_segmentation(
         messages=_messages,
         users=_users,
         lang=lang,
@@ -244,17 +238,12 @@ async def apply_conversation_segmentation(
         timeout=timeout,
     )
 
-    thinking_text: str | None = None
     try:
-        result, thinking_text = parse_json_response(resp, model=ConversationSegResult)
+        result, _ = parse_json_response(resp, model=ConversationSegResult)
     finally:
         if conn:
             _meta: dict = {**(meta or {}), "elapsed": time.time() - start, "thinking": _thinking}
-            if thinking_text is not None:
-                _meta["thinking_text"] = thinking_text
-            await Requests.load(
-                "completion", user_id=user_id, token=token, payload=payload, meta=_meta, run_id=run_id
-            ).save(conn)
+            await Requests.load("completion", user_id=user_id, token=token, meta=_meta, run_id=run_id).save(conn)
 
     results = result if isinstance(result, list) else [result]
 

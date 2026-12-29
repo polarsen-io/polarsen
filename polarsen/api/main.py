@@ -5,7 +5,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
 import asyncpg
-from fastapi import APIRouter, Depends, FastAPI, Query, Request
+from fastapi import APIRouter, Depends, FastAPI, Path as PathParam, Query, Request
 from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
@@ -15,7 +15,7 @@ from tracktolib.utils import BytesBuffer
 from polarsen import env
 from polarsen.common.chat import ChatSession
 from polarsen.common.utils import AISource, get_source_from_model
-from polarsen.db import ChatUpload as ChatUploadDB
+from polarsen.db import ChatArchive, ChatBusyError, ChatUpload as ChatUploadDB
 from polarsen.db.crypto import get_fernet
 from polarsen.logs import logs
 from polarsen.s3_utils import s3_delete_object, s3_file_upload
@@ -183,6 +183,7 @@ async def _ask_question(
     _question = QuestionDB(
         question=question,
         user_id=user_id,
+        chat_id=chat_id,
         meta=meta,
     )
     question_id = await _question.save(conn)
@@ -333,6 +334,39 @@ async def _upload_chat(
         processed_at=chat_upload.processed_at,
         status="pending",
     )
+
+
+@internal.delete("/chats/{chat_id}", tags=[CHAT_TAG])
+async def _delete_chat(
+    chat_id: int = PathParam(gt=0, description="Chat to delete"),
+    user_id: int = Query(gt=0, description="Owner of the chat"),
+    conn=Depends(get_conn),
+    s3=Depends(get_s3_client),
+    session=Depends(get_client),
+) -> Status:
+    """Delete an owner's chat for good: its exports, messages, index and questions."""
+    bucket = env.CHAT_UPLOADS_S3_BUCKET
+    if not bucket:
+        raise ValueError("CHAT_UPLOADS_S3_BUCKET must be set")
+    try:
+        async with conn.transaction():
+            archive = await ChatArchive.load(conn, chat_id, user_id)
+            if archive is None:
+                raise APIException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    reason=f"Chat {chat_id} not found",
+                    error_code=ErrorCode.not_found,
+                )
+            # Files before the commit: after a failure the chat is still listed and can be deleted again
+            for file_path in archive.file_paths:
+                await s3_delete_object(s3=s3, client=session, bucket=bucket, key=file_path)
+            await archive.delete(conn)
+    except ChatBusyError as e:
+        raise APIException(
+            status_code=status.HTTP_409_CONFLICT, reason=str(e), error_code=ErrorCode.invalid_action
+        ) from e
+    logs.info(f"Deleted chat {chat_id} of user {user_id}")
+    return Status(status="ok", message=f"Deleted chat {chat_id}")
 
 
 @internal.patch("/questions/{question_id}", tags=[CHAT_TAG])
