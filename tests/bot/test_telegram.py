@@ -244,8 +244,8 @@ def test_poll_offset_isolation_and_cancelled_poll_shutdown_ack():
                     entities=[TgMessageEntity(type="bot_command", offset=0, length=8)],
                 ),
             ),
-            None,
-            id="unknown-command-ignored",
+            "unknown",
+            id="unknown-command-gets-an-answer",
         ),
         pytest.param(
             TgUpdate(
@@ -324,6 +324,7 @@ def test_dispatch_routing(monkeypatch, update: TgUpdate, expected_target: str | 
         return _fn
 
     monkeypatch.setitem(bot._COMMAND_HANDLERS, "help", _recorder("help"))
+    monkeypatch.setattr(bot, "unknown_command_handler", _recorder("unknown"))
     monkeypatch.setattr(bot, "handle_message", _recorder("message"))
     monkeypatch.setattr(bot, "handle_file_upload", _recorder("upload"))
     monkeypatch.setattr(bot, "handle_callback_queries", _recorder("callback"))
@@ -331,6 +332,28 @@ def test_dispatch_routing(monkeypatch, update: TgUpdate, expected_target: str | 
     client = TelegramClient(_TOKEN, session=_FakeSession([]))
     asyncio.run(bot._dispatch(client, update, bot_username="polarsen_bot"))
     assert called == ([expected_target] if expected_target is not None else [])
+
+
+@pytest.mark.parametrize(
+    "refused",
+    [
+        pytest.param(False, id="accepted"),
+        pytest.param(True, id="refusal-does-not-stop-the-bot"),
+    ],
+)
+def test_publish_commands(refused: bool):
+    """Telegram's menu lists what the bot answers to; Telegram refuses the whole list over one empty description."""
+    body: dict[str, object] = {"ok": False, "error_code": 400, "description": "bad"} if refused else {"ok": True}
+    response = _FakeResponse(status_code=400 if refused else 200, content=msgspec.json.encode({"result": True} | body))
+    session = _FakeSession([response] * 3)
+    asyncio.run(bot._publish_commands(TelegramClient(_TOKEN, session=session)))
+    payloads = [payload for _, payload, *_ in session.calls]
+    assert [p["language_code"] for p in payloads] == ["", "fr", "en"]
+    for payload in payloads:
+        assert payload["scope"] == {"type": "all_private_chats"}
+        commands = cast(list[dict[str, str]], payload["commands"])
+        assert {c["command"] for c in commands} == bot._COMMAND_HANDLERS.keys()
+        assert all(c["description"] for c in commands)
 
 
 def test_callback_guards_and_rate_limit_error_handler(monkeypatch):

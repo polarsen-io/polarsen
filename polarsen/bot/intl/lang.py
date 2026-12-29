@@ -26,6 +26,10 @@ class I18n:
         """
         return cls(tomllib.loads(LANG_FILE.read_text()))
 
+    @property
+    def languages(self) -> tuple[str, ...]:
+        return tuple(self._lang_data)
+
     def get(self, lang: str, key: str, *args, **kwargs) -> str:
         """Translate key into the base language of the Telegram code lang, or English when unknown."""
         _translations = self._lang_data.get(lang.lower().split("-")[0]) or self._lang_data[DEFAULT_LANG]

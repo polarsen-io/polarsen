@@ -17,6 +17,7 @@ from .telegram import (
     ReplyMarkup,
     TelegramBadRequest,
     TelegramClient,
+    TelegramError,
     TgMessage,
     TgUpdate,
     inline_keyboard,
@@ -61,6 +62,63 @@ async def start_handler(client: TelegramClient, update: TgUpdate) -> None:
     await client.reply(update.message, user.t("start_message"), reply_markup=markup)
 
 
+def _ask_prompt(user: User) -> str:
+    """Invite a question about the selected chat, or say what to select first."""
+    if user.selected_chat_id is None:
+        return user.t("no_chat_selected")
+    if user.selected_model is None:
+        return user.t("no_model_selected")
+    return user.t("ask_question_prompt").format(chat=user.selected_chat_name)
+
+
+async def _answer(client: TelegramClient, message: TgMessage, user: User, question: str) -> None:
+    """Answer a question about the selected chat, with its sources and feedback buttons."""
+    if user.selected_chat_id is None:
+        await client.reply(message, user.t("no_chat_selected"))
+        return
+    if user.selected_model is None:
+        await client.reply(message, user.t("no_model_selected"))
+        return
+    if user.id is None:
+        raise ValueError("User ID is not set. Please load the user from the database.")
+    logs.debug(f"User {user.id} is asking a question")
+    try:
+        resp = await ask_question(
+            chat_id=user.selected_chat_id,
+            model=user.selected_model,
+            question=question,
+            user_id=user.id,
+        )
+    except MissingApiKeyError:
+        user.api_keys.pop(user.selected_model_source, None)
+        resp_prompt, markup = _ask_api_key_prompt(user)
+        await client.reply(message, resp_prompt, reply_markup=markup)
+        user.state = UserState.AWAITING_API_KEY
+        return
+    response = resp["response"]
+    question_id = resp["question_id"]
+    user.set_last_question(
+        question_id=question_id, chat_id=user.selected_chat_id, results=resp["results"], response=response
+    )
+    feedback_prefix = f"{CallbackPrefix.feedback.value}{question_id}"
+    context_btn = (user.t("show_question_context_btn"), f"{CallbackPrefix.show_context.value}{question_id}")
+    markup = inline_keyboard(
+        [
+            *([[context_btn]] if resp["results"] else []),
+            [
+                (user.t("feedback_ok_btn"), f"{feedback_prefix}-ok"),
+                (user.t("feedback_ko_btn"), f"{feedback_prefix}-ko"),
+            ],
+            [(user.t("feedback_do_not_know_btn"), f"{feedback_prefix}-do_not_know")],
+        ]
+    )
+
+    *parts, last_part = split_html(sanitize_html(response), _MESSAGE_LIMIT)
+    for part in parts:
+        await client.reply(message, part, parse_mode="HTML")
+    await client.reply(message, last_part, parse_mode="HTML", reply_markup=markup)
+
+
 @handle_errors
 async def handle_message(client: TelegramClient, update: TgUpdate) -> None:
     """Handle incoming text messages from the user."""
@@ -100,55 +158,9 @@ async def handle_message(client: TelegramClient, update: TgUpdate) -> None:
         resp, keyboard = await _select_ai(user)
         await client.reply(message, resp, reply_markup=keyboard)
     elif button == "ask_question_btn":
-        if user.selected_chat_id is None:
-            await client.reply(message, user.t("no_chat_selected"))
-        else:
-            await client.reply(message, user.t("ask_question_prompt").format(chat=user.selected_chat_name))
+        await client.reply(message, _ask_prompt(user))
     elif msg is not None:
-        if user.selected_chat_id is None:
-            await client.reply(message, user.t("no_chat_selected"))
-            return
-        if user.selected_model is None:
-            await client.reply(message, user.t("no_model_selected"))
-            return
-        if user.id is None:
-            raise ValueError("User ID is not set. Please load the user from the database.")
-        logs.debug(f"User {user.id} is asking a question")
-        try:
-            resp = await ask_question(
-                chat_id=user.selected_chat_id,
-                model=user.selected_model,
-                question=msg,
-                user_id=user.id,
-            )
-        except MissingApiKeyError:
-            user.api_keys.pop(user.selected_model_source, None)
-            resp_prompt, markup = _ask_api_key_prompt(user)
-            await client.reply(message, resp_prompt, reply_markup=markup)
-            user.state = UserState.AWAITING_API_KEY
-            return
-        response = resp["response"]
-        question_id = resp["question_id"]
-        user.set_last_question(
-            question_id=question_id, chat_id=user.selected_chat_id, results=resp["results"], response=response
-        )
-        feedback_prefix = f"{CallbackPrefix.feedback.value}{question_id}"
-        context_btn = (user.t("show_question_context_btn"), f"{CallbackPrefix.show_context.value}{question_id}")
-        markup = inline_keyboard(
-            [
-                *([[context_btn]] if resp["results"] else []),
-                [
-                    (user.t("feedback_ok_btn"), f"{feedback_prefix}-ok"),
-                    (user.t("feedback_ko_btn"), f"{feedback_prefix}-ko"),
-                ],
-                [(user.t("feedback_do_not_know_btn"), f"{feedback_prefix}-do_not_know")],
-            ]
-        )
-
-        *parts, last_part = split_html(sanitize_html(response), _MESSAGE_LIMIT)
-        for part in parts:
-            await client.reply(message, part, parse_mode="HTML")
-        await client.reply(message, last_part, parse_mode="HTML", reply_markup=markup)
+        await _answer(client, message, user, msg)
     else:
         await client.reply(message, user.t("unknown_command"))
 
@@ -216,6 +228,28 @@ async def help_handler(client: TelegramClient, update: TgUpdate) -> None:
         return
     user = await User.load_user(update.effective_user)
     await client.reply(update.message, user.t("help_message"))
+
+
+@handle_errors
+async def ask_handler(client: TelegramClient, update: TgUpdate) -> None:
+    """Handle the /ask command: answer the question written after it, or invite one."""
+    if not update.effective_user or not update.message:
+        return
+    user = await User.load_user(update.effective_user)
+    _, *question = (update.message.text or "/ask").split(maxsplit=1)
+    if question:
+        await _answer(client, update.message, user, question[0])
+    else:
+        await client.reply(update.message, _ask_prompt(user))
+
+
+@handle_errors
+async def unknown_command_handler(client: TelegramClient, update: TgUpdate) -> None:
+    """Point a command the bot does not have to the help."""
+    if not update.effective_user or not update.message:
+        return
+    user = await User.load_user(update.effective_user)
+    await client.reply(update.message, user.t("unknown_command"))
 
 
 @handle_errors
@@ -506,16 +540,6 @@ def _ask_api_key_prompt(user: User) -> tuple[str, ReplyMarkup]:
     return user.t("enter_api_key").format(source=user.selected_model_source.title()), markup
 
 
-_COMMANDS = {
-    "start": "Start the bot",
-    "help": "Show help message",
-    "stop": "Stop the bot",
-    "select_chats": "Select a chat",
-    "list_chats": "List all chats",
-    "select_ai": "Select an AI model",
-    "add_chat": "Add a new chat",
-}
-
 _COMMAND_HANDLERS: dict[str, HandlerFn] = {
     "start": start_handler,
     "help": help_handler,
@@ -524,6 +548,7 @@ _COMMAND_HANDLERS: dict[str, HandlerFn] = {
     "list_chats": list_chats_handler,
     "select_ai": select_ai_handler,
     "add_chat": upload_chat_handler,
+    "ask": ask_handler,
 }
 
 
@@ -546,6 +571,20 @@ def _parse_command(message: TgMessage, *, bot_username: str | None = None) -> tu
     if target is not None and (bot_username is None or target.lower() != bot_username.lower()):
         return True, None
     return True, cmd
+
+
+def _localized_commands(lang: str) -> dict[str, str]:
+    """Describe each command in a language, English when it is unknown."""
+    return {cmd: i18n.get(lang, f"cmd_{cmd}") for cmd in _COMMAND_HANDLERS}
+
+
+async def _publish_commands(client: TelegramClient) -> None:
+    """Make Telegram's menu list the bot's commands, in each language and in English for the others."""
+    for lang in ("", *i18n.languages):
+        try:
+            await client.set_my_commands(_localized_commands(lang), language_code=lang)
+        except TelegramError as e:
+            logs.warning(f"Could not publish the bot commands for language {lang!r}: {e}")
 
 
 @handle_errors
@@ -585,20 +624,20 @@ async def _dispatch(client: TelegramClient, update: TgUpdate, *, bot_username: s
                 if update.effective_user is not None:
                     User.leave_key_prompt(update.effective_user.id)
                 await handler(client, update)
+            elif cmd is not None:
+                await unknown_command_handler(client, update)
             return
         await handle_message(client, update)
 
 
 async def run_bot(token: str, shutdown_event: asyncio.Event) -> None:
     """Start the Telegram polling loop until shutdown_event is set."""
-    if _COMMAND_HANDLERS.keys() != _COMMANDS.keys():
-        raise ValueError(f"Mismatched bot commands: {_COMMAND_HANDLERS.keys() ^ _COMMANDS.keys()}")
-
     logs.info("Initializing bot")
     async with TelegramClient(token) as client:
         me = await client.get_me()
         await client.delete_webhook(drop_pending_updates=False)
         await client.set_chat_menu_button()
+        await _publish_commands(client)
         logs.info(f"Bot started (@{me.username})")
         try:
             await client.poll(shutdown_event, lambda update: _dispatch(client, update, bot_username=me.username))
@@ -612,4 +651,4 @@ async def run_bot(token: str, shutdown_event: asyncio.Event) -> None:
 
 def show_commands() -> None:
     """Show the available commands for the bot."""
-    print("\n".join(f"{cmd} - {desc}" for cmd, desc in _COMMANDS.items()))
+    print("\n".join(f"{cmd} - {desc}" for cmd, desc in _localized_commands("").items()))

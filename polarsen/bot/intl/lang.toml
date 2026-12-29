@@ -13,8 +13,17 @@ help_message = """\
 /list_chats : voir vos groupes et leur état
 /select_chats : choisir le groupe à interroger
 /select_ai : choisir l'IA et ajouter sa clé
+/ask : poser une question sur le groupe choisi
 
 Ensuite, écrivez simplement votre question ici. Un problème ? hello@polarsen.io"""
+cmd_start = "Découvrir Polarsen"
+cmd_help = "Voir l'aide"
+cmd_stop = "Dire au revoir"
+cmd_select_chats = "Choisir le groupe à interroger"
+cmd_list_chats = "Voir vos groupes et leur état"
+cmd_select_ai = "Choisir l'IA et ajouter sa clé"
+cmd_add_chat = "Envoyer l'historique d'un groupe"
+cmd_ask = "Poser une question sur le groupe choisi"
 lang_changed = "Langue changée avec succès en {lang}."
 list_chats_btn = "Voir les groupes"
 select_chats_btn = "Sélectionner un groupe"
@@ -95,8 +104,17 @@ help_message = """\
 /list_chats: see your groups and their state
 /select_chats: pick the group to ask about
 /select_ai: pick the AI and add its key
+/ask: ask a question about the selected group
 
 Then write your question here. A problem? hello@polarsen.io"""
+cmd_start = "Discover Polarsen"
+cmd_help = "Show the help"
+cmd_stop = "Say goodbye"
+cmd_select_chats = "Pick the group to ask about"
+cmd_list_chats = "See your groups and their state"
+cmd_select_ai = "Pick the AI and add its key"
+cmd_add_chat = "Send a group's history"
+cmd_ask = "Ask a question about the selected group"
 lang_changed = "Language successfully changed to {lang}."
 list_chats_btn = "View groups"
 select_chats_btn = "Select a group"

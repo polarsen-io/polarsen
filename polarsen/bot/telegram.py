@@ -2,7 +2,7 @@ import asyncio
 import contextlib
 import logging
 import re
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Protocol, overload
 from urllib.parse import quote
@@ -348,6 +348,15 @@ class TelegramClient:
 
     async def set_chat_menu_button(self, *, menu_type: str = "commands") -> None:
         await self._call("setChatMenuButton", {"menu_button": {"type": menu_type}})
+
+    async def set_my_commands(self, commands: Mapping[str, str], *, language_code: str) -> None:
+        """Replace the commands listed in private chats; an empty language code is for languages without their own."""
+        payload: dict[str, object] = {
+            "commands": [{"command": name, "description": text} for name, text in commands.items()],
+            "scope": {"type": "all_private_chats"},
+            "language_code": language_code,
+        }
+        await self._call("setMyCommands", payload)
 
     async def get_updates(
         self,
