@@ -12,9 +12,10 @@ from padwan_ai import (
     MistralClient,
     OpenAIClient,
 )
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, StringConstraints, field_validator
 
 from polarsen.common.utils import AISource
+from polarsen.sources import ChatType
 from .data import UserMeta
 
 __all__ = (
@@ -31,8 +32,11 @@ __all__ = (
     "SourcedAskQuestion",
     "SourcedEmbeddingResult",
     "Status",
+    "UploadChatChoice",
     "User",
 )
+
+UploadChatChoice = Annotated[str, StringConstraints(min_length=1, max_length=200)]
 
 
 class ApiKeyPayload(BaseModel):
@@ -150,8 +154,6 @@ class Status(TypedDict):
     status: Annotated[str, Field(min_length=1, description="Operation status string")]
     message: Annotated[str | None, Field(description="Optional human-readable detail message")]
 
-
-ChatType = Literal["telegram"]
 
 _NON_CHAT_TOKENS: tuple[str, ...] = ("transcribe", "nano-banana", "-ocr", "-moderation", "-fim-", "code-agent")
 

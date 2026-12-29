@@ -54,10 +54,13 @@ async def get_stream_chunk(data_stream: AsyncIterator[bytes], min_part_size: int
         buffer_size += len(chunk)
 
         # Yield chunks of min_part_size while we have enough data for at least 2 chunks
+        start = 0
         while buffer_size >= min_part_size * 2:
-            yield buffer[:min_part_size]
-            buffer = buffer[min_part_size:]
+            yield buffer[start : start + min_part_size]
+            start += min_part_size
             buffer_size -= min_part_size
+        # Cut once per chunk received: cutting per part copies a large body over and over
+        buffer = buffer[start:]
 
     # Handle the final chunk(s)
     if buffer_size >= min_part_size:

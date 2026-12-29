@@ -1,3 +1,4 @@
+from collections.abc import Mapping
 import sys
 from typing import NoReturn
 
@@ -16,9 +17,11 @@ def emit(payload: object, *, pretty: bool = False) -> None:
     sys.stdout.flush()
 
 
-def fail(message: str, *, code: str = "error", exit_code: int = 1) -> NoReturn:
+def fail(
+    message: str, *, code: str = "error", exit_code: int = 1, details: Mapping[str, object] | None = None
+) -> NoReturn:
     """Write a structured JSON error payload to stderr and exit non-zero."""
-    raw = msgspec.json.encode({"error": message, "code": code})
+    raw = msgspec.json.encode({"error": message, "code": code, **(details or {})})
     sys.stderr.write(raw.decode("utf-8"))
     sys.stderr.write("\n")
     sys.stderr.flush()

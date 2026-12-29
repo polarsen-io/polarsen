@@ -111,6 +111,29 @@ class TestUpload:
         assert len(list(s3_files)) == 1
         assert fetch_one(engine, "SELECT * from general.chat_uploads WHERE id = %s", resp_data["file_id"])
 
+    def test_upload_again_after_definitive_failure(self, client, engine, monkeypatch):
+        """The bot endpoint also accepts the bytes of an upload that has definitively failed."""
+        import hashlib
+
+        from polarsen import env
+
+        monkeypatch.setattr(env, "MAX_INGESTION_RETRIES", 5)
+        content = b'{"id": 3, "name": "Bot", "messages": []}'
+        failed = {**gen_chat_upload(user_id=USERS[0]["id"]), "md5": hashlib.md5(content).hexdigest(), "error_count": 5}
+        with engine.cursor() as cur:
+            insert_many(cur, "general.chat_uploads", [failed])
+        engine.commit()
+        params = {"user_id": USERS[0]["id"], "filename": "bot.json", "mime_type": "application/json"}
+        resp = client.post(
+            "/chats/upload",
+            headers={"X-Content-Length": str(len(content))},
+            params={**params, "chat_type": "telegram"},
+            content=content,
+        )
+        assert resp.status_code == HTTPStatus.OK, resp.text
+        row = fetch_one(engine, "SELECT superseded FROM general.chat_uploads WHERE id = %s", failed["id"])
+        assert row is not None and row["superseded"] is True
+
 
 class TestDeleteChat:
     @pytest.fixture(autouse=True)
@@ -142,6 +165,17 @@ class TestDeleteChat:
                 insert_many(cur, "general.user_questions", [{"user_id": user["id"], "question": "q"}])
                 insert_many(cur, "general.chat_uploads", [{**failed, "error_count": env.MAX_INGESTION_RETRIES}])
                 self._store_file(minio_client, failed["file_path"])
+            # A file that also produced the kept chat, and one replaced before it was ever processed
+            several = gen_chat_upload(
+                user_id=self.owner["id"], processed_at=DEFAULT_DATETIME, chat_type_id=self.tg_type
+            )
+            replaced = gen_chat_upload(user_id=self.owner["id"], chat_type_id=self.tg_type)
+            links = [{"upload_id": several["id"], "chat_id": chat_id} for chat_id in (self.chat, self.kept)]
+            insert_many(cur, "general.chat_uploads", [several])
+            insert_many(cur, "general.chat_uploads", [{**replaced, "superseded": True}])
+            for upload in (several, replaced):
+                self._store_file(minio_client, upload["file_path"])
+            insert_many(cur, "general.chat_upload_chats", links)
         engine.commit()
 
     @staticmethod
@@ -230,7 +264,7 @@ class TestDeleteChat:
         assert self._delete(client, self.owner).status_code == HTTPStatus.OK
 
         after = self._stored(engine, minio_client)
-        assert self.chat not in after and self.nb_files == nb_files - 2
+        assert self.chat not in after and self.nb_files == nb_files - 4
         assert after[self.kept] == after[self.other_chat] == everywhere
         # Usage survives without its prompt; the other owner keeps theirs
         requests = fetch_all(engine, "SELECT user_id, payload, meta FROM ai.requests ORDER BY id")
@@ -294,7 +328,7 @@ class TestDeleteChat:
 
         monkeypatch.setattr("polarsen.api.main.s3_delete_object", _s3_delete)
         assert self._delete(client, self.owner).status_code == HTTPStatus.OK
-        assert waited == [True, True]
+        assert waited == [True] * 4
         assert fetch_all(engine, "SELECT id FROM general.chats WHERE id = %s", self.chat) == []
 
 

@@ -117,6 +117,8 @@ class UploadStatus(msgspec.Struct, frozen=True):
     error_count: int
     created_at: str
     processed_at: str | None
+    chat_ids: list[int] = []
+    error: str | None = None
 
 
 class KeysStatus(msgspec.Struct, frozen=True):

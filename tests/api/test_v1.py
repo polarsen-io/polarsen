@@ -1,15 +1,18 @@
 from contextlib import nullcontext
 import datetime as dt
+import hashlib
 from http import HTTPStatus
 import json
 
 import pytest
-from tracktolib.pg_sync import insert_many
+from tracktolib.pg_sync import fetch_all, fetch_one, insert_many
 
-from polarsen import env
+from polarsen import env, sources
 from polarsen.api.v1 import SlidingWindowRateLimiter, ask_rate_limiter, search_rate_limiter
 from polarsen.common import search as search_module
 from polarsen.db.tokens import UserToken
+from polarsen.sources.base import ArchiveMessage, ChatExport, ChatRef
+from tests.data.slack import gen_slack_export, make_zip
 from tests.data.db import (
     DEFAULT_DATETIME,
     gen_chat,
@@ -347,6 +350,226 @@ def test_v1_upload_validation_and_real_s3_roundtrip(client, minio_client, v1_env
     ]
     full_ups = client.get("/v1/uploads", headers=_hdr(v1_env["full"])).json()
     assert len(full_ups) == 3 and full_ups[0]["status"] == "pending"
+
+
+@pytest.mark.parametrize(
+    "params,payload,expected_status,expected_reason",
+    [
+        pytest.param(
+            {"chat_type": "slack"},
+            None,
+            HTTPStatus.UNPROCESSABLE_CONTENT,
+            "holds 3 conversations",
+            id="choice-required",
+        ),
+        pytest.param(
+            {"chat_type": "slack", "chats": ["general", "nope"]},
+            None,
+            HTTPStatus.UNPROCESSABLE_CONTENT,
+            "No conversation named 'nope'",
+            id="unknown-name",
+        ),
+        pytest.param(
+            {"chat_type": "slack", "chats": ["*"]},
+            b"not a zip",
+            HTTPStatus.UNPROCESSABLE_CONTENT,
+            "ZIP",
+            id="not-a-zip",
+        ),
+        pytest.param(
+            {"chat_type": "whatsapp"}, b"[01/01/2024] a: b", HTTPStatus.BAD_REQUEST, "not supported yet", id="no-reader"
+        ),
+        pytest.param(
+            {"chats": ["*"]}, b"{}", HTTPStatus.UNPROCESSABLE_CONTENT, "one conversation", id="telegram-chats"
+        ),
+        pytest.param({"chat_type": "slack", "chats": ["*"]}, None, HTTPStatus.CREATED, None, id="star-imports-all"),
+    ],
+)
+def test_v1_slack_upload_choice(
+    client, minio_client, engine, v1_env, monkeypatch, params, payload, expected_status, expected_reason
+):
+    """A Slack export needs an explicit choice of conversations, and a refused upload stores nothing."""
+    # A chat type stays refused until a reader is registered for it
+    monkeypatch.delitem(sources.SOURCES, "whatsapp", raising=False)
+    bucket = env.CHAT_UPLOADS_S3_BUCKET
+    assert bucket is not None
+    prefix = f"{v1_env['owner']['id']}/"
+    keys_before = {obj.object_name for obj in minio_client.list_objects(bucket, prefix=prefix, recursive=True)}
+    content = payload if payload is not None else make_zip(gen_slack_export())
+
+    resp = client.post(
+        "/v1/uploads", params={"filename": "export.zip", **params}, content=content, headers=_hdr(v1_env["full"])
+    )
+    assert resp.status_code == expected_status, resp.text
+    if expected_status == HTTPStatus.CREATED:
+        row = fetch_one(engine, "SELECT chat_codes FROM general.chat_uploads WHERE id = %s", resp.json()["file_id"])
+        assert row is not None and row["chat_codes"] == ["C1", "C2", "D1"]
+        return
+
+    assert expected_reason in resp.json()["reason"]
+    keys_after = {obj.object_name for obj in minio_client.list_objects(bucket, prefix=prefix, recursive=True)}
+    assert keys_after == keys_before
+    if "conversation" in expected_reason and params.get("chat_type") == "slack":
+        assert resp.json()["payload"] == {
+            "available_chats": [
+                {"code": "C1", "name": "general"},
+                {"code": "C2", "name": "random"},
+                {"code": "D1", "name": "ali, Bob Stone"},
+            ],
+            "available_chats_total": 3,
+        }
+
+
+def test_v1_slack_upload_repeats_and_restricted_listing(client, engine, v1_env):
+    """The same ZIP can be uploaded again for other channels, and a restricted token only sees its own chats."""
+    content = make_zip(gen_slack_export())
+    statuses = [
+        client.post(
+            "/v1/uploads",
+            params={"filename": "export.zip", "chat_type": "slack", "mime_type": "application/zip", "chats": chats},
+            content=content,
+            headers=_hdr(v1_env["full"]),
+        ).status_code
+        for chats in (["general"], ["#General"], ["C1"], ["random"], ["random", "general"])
+    ]
+    assert statuses == [
+        HTTPStatus.CREATED,
+        HTTPStatus.CONFLICT,
+        HTTPStatus.CONFLICT,
+        HTTPStatus.CREATED,
+        HTTPStatus.CREATED,
+    ]
+
+    # An upload that produced chat_a and chat_b: the token restricted to chat_a must not learn about chat_b
+    slack_id = load_chat_types(engine, as_dict=True)["slack"]["id"]
+    multi = {**gen_chat_upload(user_id=v1_env["owner"]["id"], chat_type_id=slack_id), "processed_at": DEFAULT_DATETIME}
+    multi["error_message"] = "names another chat"
+    failed = {**gen_chat_upload(user_id=v1_env["owner"]["id"], chat_type_id=slack_id), "error_count": 5}
+    failed["error_message"] = "'random/2024-01-02.json' is not valid JSON"
+    chat_a_id, chat_b_id = v1_env["chat_a"]["id"], v1_env["chat_b"]["id"]
+    with engine.cursor() as cur:
+        insert_many(cur, "general.chat_uploads", [multi])
+        insert_many(cur, "general.chat_uploads", [failed])
+        insert_many(
+            cur,
+            "general.chat_upload_chats",
+            [{"upload_id": multi["id"], "chat_id": chat_a_id}, {"upload_id": multi["id"], "chat_id": chat_b_id}],
+        )
+    engine.commit()
+
+    scoped = {u["file_id"]: u for u in client.get("/v1/uploads", headers=_hdr(v1_env["scoped"])).json()}
+    assert all(u["chat_ids"] == [chat_a_id] and u["chat_id"] == chat_a_id for u in scoped.values())
+    assert multi["id"] in scoped and len(scoped) == 2
+    # The failure reason of an upload is never shown to a restricted token
+    assert all(u["error"] is None for u in scoped.values())
+    full = {u["file_id"]: u for u in client.get("/v1/uploads", headers=_hdr(v1_env["full"])).json()}
+    assert full[multi["id"]]["chat_ids"] == sorted([chat_a_id, chat_b_id]) and full[multi["id"]]["chat_id"] is None
+    assert full[failed["id"]]["status"] == "failed" and full[failed["id"]]["error"] == failed["error_message"]
+    assert len(full) == 7
+
+
+@pytest.mark.parametrize(
+    "owner_key,row,expected_status,expected_superseded",
+    [
+        pytest.param("owner", {"error_count": 5}, HTTPStatus.CREATED, True, id="failed-can-be-sent-again"),
+        pytest.param("owner", {"error_count": 4}, HTTPStatus.CONFLICT, False, id="pending-stays-a-conflict"),
+        pytest.param(
+            "owner",
+            {"error_count": 5, "processed_at": DEFAULT_DATETIME, "chat_id": "chat_a"},
+            HTTPStatus.CONFLICT,
+            False,
+            id="processed-stays-a-conflict",
+        ),
+        pytest.param("other", {"error_count": 5}, HTTPStatus.CREATED, False, id="failed-upload-of-another-user"),
+    ],
+)
+def test_v1_upload_supersedes_only_own_failed_upload(
+    client, engine, v1_env, monkeypatch, owner_key, row, expected_status, expected_superseded
+):
+    """The same bytes can be uploaded again only once the user's earlier upload has definitively failed."""
+    monkeypatch.setattr(env, "MAX_INGESTION_RETRIES", 5)
+    payload = b'{"id": 2, "name": "Again", "type": "private_group", "messages": []}'
+    tg_id = load_chat_types(engine, as_dict=True)["telegram"]["id"]
+    earlier = {**gen_chat_upload(user_id=v1_env[owner_key]["id"], chat_type_id=tg_id), **row}
+    earlier["md5"] = hashlib.md5(payload).hexdigest()
+    if earlier.get("chat_id"):
+        earlier["chat_id"] = v1_env[earlier["chat_id"]]["id"]
+    with engine.cursor() as cur:
+        insert_many(cur, "general.chat_uploads", [earlier])
+    engine.commit()
+
+    resp = client.post("/v1/uploads", params={"filename": "again.json"}, content=payload, headers=_hdr(v1_env["full"]))
+    assert resp.status_code == expected_status, resp.text
+    stored = fetch_one(engine, "SELECT superseded FROM general.chat_uploads WHERE id = %s", earlier["id"])
+    engine.commit()
+    assert stored is not None and stored["superseded"] is expected_superseded
+
+
+class _FileNamedChatSource:
+    """Fake reader of a source without platform ids: the chat code comes from the file name."""
+
+    stable_chat_ids = False
+
+    def list_chats(self, data: bytes, filename: str) -> list[ChatRef]:
+        name = filename.rsplit(".", 1)[0]
+        return [ChatRef(code=name.casefold(), name=name)]
+
+    def load(self, data: bytes, filename: str, *, codes=None):
+        yield ChatExport(
+            ref=self.list_chats(data, filename)[0],
+            messages=[
+                ArchiveMessage(code=code, sent_at=DEFAULT_DATETIME, sender_code="mum", sender_name="Mum", text=text)
+                for code, text in json.loads(data)
+            ],
+        )
+
+
+def test_v1_refused_namesake_chat_imports_after_renaming_the_file(client, engine, v1_env, loop, aengine, monkeypatch):
+    """A file refused because another chat has its name is accepted again under another name, as its own chat."""
+    import niquests
+
+    from polarsen.cli.ingest import process_uploads
+    from polarsen.s3_utils import get_s3_client
+
+    monkeypatch.setitem(sources.SOURCES, "whatsapp", _FileNamedChatSource())
+    monkeypatch.setattr(env, "MAX_INGESTION_RETRIES", 5)
+
+    def upload(filename: str, messages: list[list[str]]) -> dict:
+        resp = client.post(
+            "/v1/uploads",
+            params={"filename": filename, "chat_type": "whatsapp", "mime_type": "text/plain"},
+            content=json.dumps(messages).encode(),
+            headers=_hdr(v1_env["full"]),
+        )
+        assert resp.status_code == HTTPStatus.CREATED, resp.text
+
+        async def work():
+            async with niquests.AsyncSession() as session:
+                with get_s3_client() as s3:
+                    await process_uploads(session, aengine, s3)
+
+        loop.run_until_complete(work())
+        listed = client.get("/v1/uploads", headers=_hdr(v1_env["full"])).json()
+        return next(u for u in listed if u["file_id"] == resp.json()["file_id"])
+
+    first = upload("Family.txt", [["m1", "the first family"]])
+    other_family = [["x1", "another family"], ["x2", "with the same chat name"]]
+    refused = upload("Family.txt", other_family)
+    assert first["status"] == "processed" and refused["status"] == "failed"
+    assert "rename the file" in refused["error"]
+
+    renamed = upload("Family 2.txt", other_family)
+    assert renamed["status"] == "processed" and renamed["chat_ids"] != first["chat_ids"]
+    names = fetch_all(
+        engine,
+        "SELECT name FROM general.chats WHERE id = ANY(%s) ORDER BY name",
+        first["chat_ids"] + renamed["chat_ids"],
+    )
+    engine.commit()
+    assert [n["name"] for n in names] == ["Family", "Family 2"]
+    row = fetch_one(engine, "SELECT superseded FROM general.chat_uploads WHERE id = %s", refused["file_id"])
+    engine.commit()
+    assert row is not None and row["superseded"] is True
 
 
 def test_v1_keys_and_ask_isolation(client, v1_env, monkeypatch):

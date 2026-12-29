@@ -7,10 +7,11 @@ import niquests
 from piou import Option, Derived, CommandGroup
 from polarsen.logs import logs
 from polarsen.ai.conversations import v2
-from polarsen.db.chat import CHAT_SOURCE_MAPPING, TelegramGroup
+from polarsen.db.chat import save_chat_export
 from polarsen.db.crypto import get_fernet
 from polarsen.pg import get_conn, get_pool
 from polarsen.s3_utils import get_s3_client
+from polarsen.sources import CHAT_TYPE_IDS, SOURCES
 from polarsen.utils import get_pg_url
 from .ingest import process_uploads
 from .listener import (
@@ -29,20 +30,23 @@ chat_group = CommandGroup("chat", help="Ingest a chat export file into the datab
 async def ingest_export(
     file: Path = Option(..., help="Path to the exported chat file"),
     created_by: int = Option(..., "--user", help="User who uploaded the chat"),
-    chat_source: str = Option(..., "--source", help="Chat source name", choices=list(CHAT_SOURCE_MAPPING)),
+    chat_source: str = Option(..., "--source", help="Chat source name", choices=list(SOURCES)),
     pg_url=Derived(get_pg_url),
 ):
     """
     Ingest a chat export file into the database
     """
-    match chat_source:
-        case "telegram":
-            group = TelegramGroup.load(file.read_bytes())
-            async with get_conn(pg_url) as conn:
-                async with conn.transaction():
-                    await group.save(conn=conn, created_by=created_by)
-        case _:
-            raise ValueError(f"Unsupported chat source {chat_source!r}")
+    source = SOURCES[chat_source]
+    async with get_conn(pg_url) as conn:
+        async with conn.transaction():
+            for chat in source.load(file.read_bytes(), file.name):
+                await save_chat_export(
+                    conn,
+                    chat,
+                    created_by=created_by,
+                    chat_type_id=CHAT_TYPE_IDS[chat_source],
+                    stable_chat_ids=source.stable_chat_ids,
+                )
 
 
 @chat_group.command("process-uploads")

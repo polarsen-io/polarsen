@@ -20,6 +20,8 @@ polarsen login --base-url https://api.polarsen.io --token-stdin <<< "$POLARSEN_T
 
 # Upload a Telegram JSON export and inspect chats
 polarsen upload ./result.json
+# Upload a Slack export ZIP, one chat per chosen channel ('*' for all)
+polarsen upload ./slack-export.zip --chat-type slack --chat general --chat support
 polarsen chats list
 polarsen messages 42 --limit 20
 polarsen search "deployment checklist"
