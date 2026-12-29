@@ -1,14 +1,26 @@
 import base64
 import datetime as dt
+import json
 from http import HTTPStatus
 from urllib.parse import urlencode
 
 import msgspec
 import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from tracktolib.pg_sync import insert_many
 
 from polarsen import env
 from polarsen.api import mini_app
+from tests.data.db import (
+    DEFAULT_DATETIME,
+    gen_chat,
+    gen_chat_message,
+    gen_chat_user,
+    gen_message_group,
+    gen_message_group_method,
+    gen_user,
+    load_chat_types,
+)
 
 BOT_ID = 123456
 ALLOWED_USER = 42
@@ -55,13 +67,80 @@ def _init_data(
         pytest.param(_init_data(age=dt.timedelta(minutes=-5)), HTTPStatus.UNAUTHORIZED, id="from-the-future"),
         pytest.param(_init_data(auth_date=10**18), HTTPStatus.UNAUTHORIZED, id="impossible-date"),
         pytest.param(_init_data(user_id=ALLOWED_USER + 1), HTTPStatus.FORBIDDEN, id="account-not-allowed"),
+        pytest.param("", HTTPStatus.UNPROCESSABLE_ENTITY, id="empty"),
     ],
 )
-def test_telegram_session(mini_app_on, anon_client, init_data: str, expected: HTTPStatus):
-    resp = anon_client.post("/v1/telegram/session", json={"init_data": init_data})
+def test_telegram_session(mini_app_on, client, monkeypatch, init_data: str, expected: HTTPStatus):
+    """A refused sign-in never reaches the database, and an accepted one needs no token."""
+    if expected != HTTPStatus.OK:
+        monkeypatch.setattr(mini_app, "acquire_conn", lambda: pytest.fail("connection taken"))
+    resp = client.post("/v1/telegram/session", json={"init_data": init_data}, headers={"Authorization": ""})
     assert resp.status_code == expected
     if expected == HTTPStatus.OK:
-        assert resp.json() == {"first_name": "Zoé & Co"}
+        assert resp.json() == {"first_name": "Zoé & Co", "chats": []}
+        assert resp.headers["Cache-Control"] == "no-store"
+
+
+@pytest.mark.parametrize(
+    "api_keys,selected,waiting_state",
+    [
+        pytest.param({"mistral": "k"}, "ready", "indexing", id="ready-one-selected"),
+        pytest.param({"mistral": "k"}, "waiting", "indexing", id="waiting-one-selected"),
+        pytest.param({"mistral": " ", "x": "k"}, "other", "needs_ai_key", id="no-usable-key-and-foreign-chat-selected"),
+        pytest.param(None, None, "needs_ai_key", id="never-chose-anything"),
+    ],
+)
+def test_session_lists_own_chats(mini_app_on, client, engine, api_keys, selected: str | None, waiting_state: str):
+    user, other = gen_user(telegram_id=f"user{ALLOWED_USER}", api_keys=api_keys), gen_user(telegram_id="user43")
+    chats = {
+        "ready": gen_chat(created_by=user["id"], meta={"status": "done"}),
+        "waiting": gen_chat(created_by=user["id"]),
+        "quarantined": gen_chat(created_by=user["id"], quarantined=True),
+        "other": gen_chat(created_by=other["id"], meta={"status": "done"}),
+    }
+    if selected is not None:
+        user["meta"] = {"selected_chat_id": chats[selected]["id"]}
+    chat_type = load_chat_types(engine, as_dict=True)["telegram"]["id"]
+    method = gen_message_group_method()
+    with engine.cursor() as cur:
+        insert_many(cur, "general.users", [user, other])
+        insert_many(cur, "ai.message_group_methods", [method])
+        for chat in chats.values():
+            insert_many(cur, "general.chats", [chat])
+        for name in ("ready", "other"):
+            sender = gen_chat_user(chats[name]["id"], chat_type)
+            groups = [gen_message_group(chats[name]["id"], method["id"]) for _ in range(2)]
+            insert_many(cur, "general.chat_users", [sender])
+            insert_many(
+                cur, "general.chat_messages", [gen_chat_message(sender["id"], chats[name]["id"]) for _ in range(3)]
+            )
+            insert_many(cur, "ai.message_groups", groups)
+            embedding = json.dumps([1.0] + [0.0] * 1023)
+            insert_many(
+                cur, "ai.mistral_group_embeddings", [{"group_id": g["id"], "embedding": embedding} for g in groups]
+            )
+    engine.commit()
+
+    resp = client.post("/v1/telegram/session", json={"init_data": _init_data()})
+
+    assert resp.status_code == HTTPStatus.OK, resp.text
+    listed = {chat.pop("id"): chat for chat in resp.json()["chats"]}
+    if selected in ("ready", "waiting"):
+        assert next(iter(listed)) == chats[selected]["id"]
+    assert listed == {
+        chats[name]["id"]: {
+            "name": chats[name]["name"],
+            "cutoff_date": cutoff_date,
+            "message_count": nb_messages,
+            "discussion_count": nb_discussions,
+            "state": state,
+            "is_selected": name == selected,
+        }
+        for name, cutoff_date, nb_messages, nb_discussions, state in (
+            ("ready", DEFAULT_DATETIME.date().isoformat(), 3, 2, "ready"),
+            ("waiting", None, 0, 0, waiting_state),
+        )
+    }
 
 
 @pytest.mark.parametrize("path", ["/app", "/app/app.js", "/app/app.css"])

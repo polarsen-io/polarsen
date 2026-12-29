@@ -82,6 +82,11 @@ class Chat(TypedDict):
     ]
 
 
+class ChatOverview(Chat):
+    message_count: Annotated[int, Field(ge=0, description="Total number of stored messages in this archive")]
+    discussion_count: Annotated[int, Field(ge=0, description="Number of discussions found in this archive so far")]
+
+
 class ChatUpload(TypedDict):
     file_id: Annotated[int, Field(gt=0, description="Unique upload record identifier")]
     filename: Annotated[str, Field(min_length=1, max_length=999, description="Sanitized upload filename")]

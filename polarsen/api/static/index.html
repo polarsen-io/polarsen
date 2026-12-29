@@ -13,12 +13,12 @@
 <main>
 <h1>Polarsen</h1>
 <p id="status" role="status"></p>
-<section id="trial" hidden>
-<label for="file" id="file-label"></label>
-<input type="file" id="file" accept=".json,application/json">
-<p id="file-result" role="status"></p>
+<section id="groups" aria-labelledby="groups-title" hidden>
+<h2 id="groups-title"></h2>
+<ul id="group-list" role="list"></ul>
+<p id="hint"></p>
+<button type="button" id="ask" hidden></button>
 </section>
-<p id="device"></p>
 </main>
 </body>
 </html>
