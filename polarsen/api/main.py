@@ -35,6 +35,7 @@ from .models import (
     User,
 )
 from .mcp import lifespan_mcp, mcp_router
+from .mini_app import mini_app_router
 from .utils import APIException, ErrorCode, get_user
 from .v1 import v1 as v1_router
 
@@ -385,6 +386,7 @@ async def _get_models() -> list[AIModel]:
 app.include_router(internal)
 app.include_router(v1_router)
 app.include_router(mcp_router)
+app.include_router(mini_app_router)
 
 
 @app.exception_handler(RequestValidationError)

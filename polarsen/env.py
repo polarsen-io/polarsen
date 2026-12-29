@@ -93,6 +93,13 @@ INGESTION_RETRY_MAX_DELAY = float(os.getenv("INGESTION_RETRY_MAX_DELAY", "3600")
 # will buffer in memory.
 CHAT_UPLOAD_MAX_BYTES = int(os.getenv("CHAT_UPLOAD_MAX_BYTES", 256 * 1024 * 1024))
 
+# Mini App
+
+# Public number at the start of the bot token: Telegram signs the sign-in data for one bot
+TELEGRAM_BOT_ID = int(_bot_id) if (_bot_id := os.getenv("TELEGRAM_BOT_ID")) else None
+# Telegram accounts allowed in, comma-separated; the Mini App is off without any
+MINI_APP_USERS = frozenset(int(user_id) for user_id in os.getenv("MINI_APP_USERS", "").split(",") if user_id.strip())
+
 # S3
 
 CHAT_UPLOADS_S3_BUCKET = os.getenv("CHAT_UPLOADS_S3_BUCKET")

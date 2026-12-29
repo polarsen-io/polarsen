@@ -346,8 +346,12 @@ class TelegramClient:
     async def delete_webhook(self, *, drop_pending_updates: bool = False) -> None:
         await self._call("deleteWebhook", {"drop_pending_updates": drop_pending_updates})
 
-    async def set_chat_menu_button(self, *, menu_type: str = "commands") -> None:
-        await self._call("setChatMenuButton", {"menu_button": {"type": menu_type}})
+    async def set_chat_menu_button(self, button: Mapping[str, object], *, chat_id: int | None = None) -> None:
+        """Set the menu button of one private chat, or the default one of all the others."""
+        payload: dict[str, object] = {"menu_button": button}
+        if chat_id is not None:
+            payload["chat_id"] = chat_id
+        await self._call("setChatMenuButton", payload)
 
     async def set_my_commands(self, commands: Mapping[str, str], *, language_code: str) -> None:
         """Replace the commands listed in private chats; an empty language code is for languages without their own."""

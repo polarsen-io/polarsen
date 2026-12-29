@@ -7,6 +7,7 @@ from typing import TypeGuard
 
 from niquests import AsyncSession
 
+from polarsen.env import MINI_APP_USERS
 from polarsen.logs import logs
 from .data import (
     ChatBusyError,
@@ -18,7 +19,7 @@ from .data import (
     give_feedback,
     upload_chat,
 )
-from .env import API_URI, api_headers
+from .env import API_URI, MINI_APP_URL, api_headers
 from .html import escape_html, sanitize_html, split_html, tg_len
 from .intl import TranslateFn, i18n
 from .models import Chat, ChatUpload, SourcedEmbeddingResult
@@ -70,6 +71,7 @@ async def start_handler(client: TelegramClient, update: TgUpdate) -> None:
         ]
     )
     await client.reply(update.message, user.t("start_message"), reply_markup=markup)
+    await _publish_menu_button(client, update.effective_user.id)
 
 
 def _ask_prompt(user: User) -> str:
@@ -644,6 +646,17 @@ async def _publish_commands(client: TelegramClient) -> None:
             logs.warning(f"Could not publish the bot commands for language {lang!r}: {e}")
 
 
+async def _publish_menu_button(client: TelegramClient, user_id: int) -> None:
+    """Make the menu button open the Mini App for an account allowed in; any other goes back to the default button."""
+    button: dict[str, object] = {"type": "default"}
+    if MINI_APP_URL is not None and user_id in MINI_APP_USERS:
+        button = {"type": "web_app", "text": "Polarsen", "web_app": {"url": MINI_APP_URL}}
+    try:
+        await client.set_chat_menu_button(button, chat_id=user_id)
+    except TelegramError as e:
+        logs.warning(f"Could not set a menu button: {e}")
+
+
 @handle_errors
 async def refuse_group_handler(client: TelegramClient, update: TgUpdate) -> None:
     """Point someone using the bot in a group to the private chat."""
@@ -693,8 +706,10 @@ async def run_bot(token: str, shutdown_event: asyncio.Event) -> None:
     async with TelegramClient(token) as client:
         me = await client.get_me()
         await client.delete_webhook(drop_pending_updates=False)
-        await client.set_chat_menu_button()
+        await client.set_chat_menu_button({"type": "commands"})
         await _publish_commands(client)
+        for user_id in MINI_APP_USERS:
+            await _publish_menu_button(client, user_id)
         logs.info(f"Bot started (@{me.username})")
         try:
             await client.poll(shutdown_event, lambda update: _dispatch(client, update, bot_username=me.username))
