@@ -157,8 +157,19 @@ class V1SearchRequest(TypedDict):
     limit: NotRequired[int]
 
 
+class V1TelegramChat(TypedDict):
+    id: int
+    name: str
+    cutoff_date: str | None
+    message_count: int
+    discussion_count: int
+    state: Literal["indexing", "needs_ai_key", "ready", "failed"]
+    is_selected: bool
+
+
 class V1TelegramSession(TypedDict):
     first_name: str
+    chats: list[V1TelegramChat]
 
 
 class V1TelegramSessionRequest(TypedDict):
