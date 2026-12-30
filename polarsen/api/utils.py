@@ -6,7 +6,7 @@ import msgspec
 
 from polarsen import env
 from polarsen.db.crypto import decrypt_api_keys
-from .models import Chat, ChatUpload, User
+from .models import ChatOverview, ChatUpload, User
 
 __all__ = (
     "coerce_str_to_int",
@@ -80,7 +80,9 @@ _GET_USER_CHATS_QUERY = textwrap.dedent(
     """
     SELECT id,
            name,
-           _last_msg.last_sent_at as cutoff_date,
+           _messages.last_sent_at as cutoff_date,
+           _messages.nb_messages as message_count,
+           _groups.nb_groups as discussion_count,
            CASE
                WHEN meta ->> 'status' = 'failed' THEN 'failed'
                WHEN meta ->> 'status' IS DISTINCT FROM 'done' OR _groups.nb_pending > 0 THEN 'indexing'
@@ -89,12 +91,13 @@ _GET_USER_CHATS_QUERY = textwrap.dedent(
            END as state
     FROM general.chats
              left join lateral (
-        select max(sent_at)::date as last_sent_at
+        select max(sent_at)::date as last_sent_at, count(*) as nb_messages
         from general.chat_messages
         where chat_id = general.chats.id
-        ) as _last_msg on true
+        ) as _messages on true
              left join lateral (
-        select count(e.id) as nb_embedded,
+        select count(g.id) as nb_groups,
+               count(e.id) as nb_embedded,
                count(*) filter (
                    where e.id is null and g.meta ->> 'embeddings_status' is distinct from 'failed'
                ) as nb_pending
@@ -109,10 +112,10 @@ _GET_USER_CHATS_QUERY = textwrap.dedent(
 )
 
 
-async def get_user_chats(conn: asyncpg.Connection, user_id: int) -> list[Chat]:
+async def get_user_chats(conn: asyncpg.Connection, user_id: int) -> list[ChatOverview]:
     """Get the list of chats for a user based on its ID."""
     chats = await conn.fetch(_GET_USER_CHATS_QUERY, user_id)
-    return [msgspec.convert(dict(chat), Chat) for chat in chats]
+    return [msgspec.convert(dict(chat), ChatOverview) for chat in chats]
 
 
 async def get_user_uploads(conn: asyncpg.Connection, user_id: int) -> list[ChatUpload]:
