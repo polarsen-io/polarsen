@@ -121,12 +121,15 @@ docker buildx bake
 
 ### Generate the API models
 
-To generate the `models.py` file based on the openapi spec, you can use the following command
-(once the API is running on `http://localhost:5050`):
+Generate and stage `polarsen/bot/models.py` from the current checkout without starting the API.
+The pre-commit hook runs the same command when you change `polarsen/api/`.
 
 ```bash
-./bin/gen-api-model.sh http://localhost:5050/openapi.json
+./bin/gen-api-model.sh
+git diff --cached -- polarsen/bot/models.py
 ```
+
+To use a running API instead, pass its schema URL with `./bin/gen-api-model.sh http://localhost:5050/openapi.json`.
 
 
 

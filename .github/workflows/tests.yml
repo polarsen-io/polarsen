@@ -30,6 +30,11 @@ jobs:
         - name: Run ty
           run: uv run ty check
 
+        - name: Check generated bot models
+          run: |
+            ./bin/gen-api-model.sh
+            git diff --exit-code HEAD -- polarsen/bot/models.py
+
         - name: Verify padmy migrations
           run: uv run padmy migrate verify-files --sql-dir sql/migrations
 
