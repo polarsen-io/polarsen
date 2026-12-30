@@ -39,6 +39,33 @@ class EmbeddingResult(TypedDict):
     distance: float
 
 
+class SlackAskRequest(TypedDict, closed=True):
+    question: str
+
+
+class SlackLinkCode(TypedDict):
+    code: str
+    expires_in_minutes: int
+
+
+class SlackLinkCodeRequest(TypedDict, closed=True):
+    workspace_name: NotRequired[str | None]
+    account_name: NotRequired[str | None]
+
+
+class SlackModels(TypedDict):
+    selected_model: str | None
+    models: list[AIModel]
+
+
+class SlackSelectChat(TypedDict, closed=True):
+    chat_id: int
+
+
+class SlackSelectModel(TypedDict, closed=True):
+    model: str
+
+
 class SourceMessage(TypedDict):
     user: str | None
     message: str
@@ -125,6 +152,29 @@ class V1CreatedToken(TypedDict):
 
 class V1KeysStatus(TypedDict):
     keys: dict[Literal["mistral", "gemini", "openai", "grok", "self_hosted"], bool]
+
+
+class V1Link(TypedDict):
+    provider: Literal["slack"]
+    workspace_id: str
+    workspace_name: str | None
+    account_id: str
+    account_name: str | None
+    created_at: str
+
+
+class V1LinkRequest(TypedDict, closed=True):
+    code: str
+    confirm: NotRequired[bool]
+
+
+class V1LinkResult(TypedDict):
+    provider: Literal["slack"]
+    workspace_id: str
+    workspace_name: str | None
+    account_id: str
+    account_name: str | None
+    linked: bool
 
 
 class V1Message(TypedDict):
@@ -237,6 +287,11 @@ class NewUser(TypedDict):
     last_name: NotRequired[str | None]
     meta: NotRequired[UserMeta | None]
     api_keys: NotRequired[dict[Literal["mistral", "gemini", "openai", "grok", "self_hosted"], str] | None]
+
+
+class SlackChats(TypedDict):
+    selected_chat_id: int | None
+    chats: list[V1ChatSummary]
 
 
 class SourcedAskQuestion(TypedDict):
