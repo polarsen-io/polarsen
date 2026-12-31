@@ -1,6 +1,7 @@
 from codecs import BOM_UTF8
 from collections.abc import Collection, Iterator
 from dataclasses import dataclass
+from typing import Annotated
 
 import msgspec
 
@@ -10,10 +11,12 @@ __all__ = ("TelegramSource",)
 
 
 class _ChatHeader(msgspec.Struct):
-    """Identity of the exported chat, read without its messages."""
+    """Identity of the exported chat, read without parsing its messages."""
 
     id: int
+    type: str
     name: str | None  # null for deleted accounts
+    messages: Annotated[list[msgspec.Raw], msgspec.Meta(min_length=1)]
 
 
 def _strip_bom(data: bytes) -> bytes:
