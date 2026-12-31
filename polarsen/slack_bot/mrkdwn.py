@@ -90,9 +90,10 @@ def split_text(text: str, limit: int = SLACK_TEXT_LIMIT) -> list[str]:
             if rest[cut] == "`" and (before := len(rest[:cut].rstrip("`"))) > len(_FENCE) + 1:
                 cut = before
         chunk, rest = rest[:cut].rstrip(), rest[cut + skip :].lstrip("\n")
-        # A code block cut in two is closed here and reopened in the next message
+        # A code block cut in two is closed here and reopened in the next message, unless it ended there
         if chunk.count(_FENCE) % 2:
-            chunk, rest = f"{chunk}\n{_FENCE}", f"{_FENCE}\n{rest}"
+            chunk = f"{chunk}\n{_FENCE}"
+            rest = rest[len(_FENCE) :].lstrip("\n") if rest.startswith(_FENCE) else f"{_FENCE}\n{rest}"
         if chunk:
             chunks.append(chunk)
     if rest.strip():

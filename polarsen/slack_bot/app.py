@@ -39,9 +39,7 @@ _DRAIN_TIMEOUT = 120.0
 _MAX_BACKOFF = 60.0
 _TRUNCATED = "\n_(answer cut short)_"
 # AI provider, Polarsen and Slack credentials; the lookbehind spares words such as "task-management"
-_SECRET_RE = re.compile(
-    r"(?<![A-Za-z0-9])(?:(?:sk-|xai-|gsk_|AIza|pls_)[\w-]{16,}|(?:xox[a-z]|xapp)-[\w-]{10,})", re.ASCII
-)
+_SECRET_RE = re.compile(r"(?:(?<![A-Za-z0-9])sk-|xai-|gsk_|AIza|pls_)[\w-]{16,}|(?:xox[a-z]|xapp)-[\w-]{10,}", re.ASCII)
 _KEYS_HINT = "Add it from your terminal with `polarsen keys set <provider>`. Never paste an API key in Slack."
 
 _HELP = "\n".join(
@@ -58,6 +56,21 @@ _HELP = "\n".join(
 )
 
 type Reply = Callable[[str], Awaitable[None]]
+
+
+async def _unless_stopped[T](shutdown_event: asyncio.Event, work: Coroutine[object, object, T]) -> T | None:
+    """Return the result of work, or None when shutdown_event is set first, which cancels it."""
+    task, stop = asyncio.create_task(work), asyncio.create_task(shutdown_event.wait())
+    try:
+        await asyncio.wait({task, stop}, return_when=asyncio.FIRST_COMPLETED)
+        if task.done():
+            return task.result()
+        task.cancel()
+        with contextlib.suppress(asyncio.CancelledError, Exception):
+            await task
+        return None
+    finally:
+        stop.cancel()
 
 
 async def _wait_or_stop(shutdown_event: asyncio.Event, delay: float) -> bool:
@@ -98,7 +111,7 @@ class SlackApp:
     team_name: str | None = None
     bot_user_id: str | None = None
     _seen: OrderedDict[str, None] = field(default_factory=OrderedDict, init=False, repr=False)
-    _tasks: set[asyncio.Task[None]] = field(default_factory=set, init=False, repr=False)
+    _tasks: dict[str, asyncio.Task[None]] = field(default_factory=dict, init=False, repr=False)
     _slots: asyncio.Semaphore = field(default_factory=lambda: asyncio.Semaphore(_MAX_CONCURRENT), init=False)
 
     async def run(self, shutdown_event: asyncio.Event) -> None:
@@ -110,7 +123,8 @@ class SlackApp:
         while not shutdown_event.is_set():
             delay = backoff
             try:
-                socket = await self.client.open_socket()
+                # Opening can wait up to 30 s for Slack's rate limit, which would eat into the time left to answer
+                socket = await _unless_stopped(shutdown_event, self.client.open_socket())
             except SlackRateLimit as exc:
                 delay = float(exc.retry_after)
                 logs.warning(f"Slack rate-limited the connection; retrying in {delay:.0f}s")
@@ -118,6 +132,8 @@ class SlackApp:
                 logs.error(f"{exc.message}; retrying in {delay:.0f}s")
                 backoff = min(backoff * 2.0, _MAX_BACKOFF)
             else:
+                if socket is None:
+                    break
                 if await self._serve(socket, shutdown_event):
                     backoff = delay = 1.0
                 else:
@@ -130,7 +146,7 @@ class SlackApp:
         """Wait for the answers still being prepared, dropping those that miss the deadline."""
         if not self._tasks:
             return
-        _, pending = await asyncio.wait(self._tasks, timeout=_DRAIN_TIMEOUT)
+        _, pending = await asyncio.wait(self._tasks.values(), timeout=_DRAIN_TIMEOUT)
         if not pending:
             return
         for task in pending:
@@ -199,15 +215,15 @@ class SlackApp:
             logs.warning(f"Ignoring unreadable Slack {envelope.type} payload")
             return
         key = key or envelope.envelope_id
-        if key is None or key in self._seen:
+        # A request still running may have been pushed out of the seen ones by later deliveries
+        if key is None or key in self._seen or key in self._tasks:
             handler.close()
             return
         self._seen[key] = None
         if len(self._seen) > _MAX_SEEN:
             self._seen.popitem(last=False)
-        task = asyncio.create_task(self._guard(handler))
-        self._tasks.add(task)
-        task.add_done_callback(self._tasks.discard)
+        task = self._tasks[key] = asyncio.create_task(self._guard(handler))
+        task.add_done_callback(lambda _: self._tasks.pop(key, None))
 
     async def _guard(self, handler: Coroutine[object, object, None]) -> None:
         try:

@@ -59,6 +59,12 @@ def test_to_mrkdwn(markdown: str, expected: str):
             "z" * 90 + "```" + "c" * 20 + "```", 100, ["z" * 90, "```" + "c" * 20 + "```"], id="fence-kept-whole"
         ),
         pytest.param(
+            "```\n" + "x" * 87 + "``` then prose",
+            100,
+            ["```\n" + "x" * 87 + "\n```", " then prose"],
+            id="ended-block-not-reopened",
+        ),
+        pytest.param(
             "```\n" + "\n".join(["line"] * 30) + "\n```",
             100,
             None,
