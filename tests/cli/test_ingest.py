@@ -699,11 +699,14 @@ def test_process_uploads_cleans_messages_and_refuses_another_chat_with_the_same_
     monkeypatch.setattr("polarsen.cli.ingest.env.MAX_INGESTION_RETRIES", 5)
     whatsapp_id = load_chat_types(engine, as_dict=True)["whatsapp"]["id"]
     owner = gen_user()
+    first = f"25/01/2024, 10:00 - Mu\x00m: hel\x00lo\n25/01/2024, 10:01 - Mu\x00m: {'y' * 50_000}\n"
     exports = [
-        f"25/01/2024, 10:00 - Mu\x00m: hel\x00lo\n25/01/2024, 10:01 - Mu\x00m: {'y' * 50_000}\n",
-        f"25/01/2024, 10:01 - Mu\x00m: {'y' * 50_000}\n26/01/2024, 10:00 - Mu\x00m: newer export of the same chat\n",
-        # One short message in common, as two families can have
-        "25/01/2024, 10:00 - Mu\x00m: hel\x00lo\n25/01/2024, 10:01 - Ann: another chat also named Family\n",
+        first,
+        f"{first}26/01/2024, 10:00 - Mu\x00m: newer export of the same chat\n26/01/2024, 10:01 - Mu\x00m: ok\n",
+        # Another family with a short message in common, then with half of them
+        "26/01/2024, 10:01 - Mu\x00m: ok\n26/01/2024, 10:02 - Ann: another chat\n",
+        "25/01/2024, 10:00 - Mu\x00m: hel\x00lo\n25/01/2024, 10:05 - Ann: another chat\n"
+        "26/01/2024, 09:00 - Ann: also named Family\n26/01/2024, 10:01 - Mu\x00m: ok\n",
     ]
     uploads = []
     for idx, export in enumerate(exports):
@@ -729,15 +732,16 @@ def test_process_uploads_cleans_messages_and_refuses_another_chat_with_the_same_
     assert [c["name"] for c in chats] == ["Family"]
     assert [u["username"] for u in fetch_all(engine, "SELECT username FROM general.chat_users")] == ["Mum"]
     messages = fetch_all(engine, "SELECT message FROM general.chat_messages ORDER BY sent_at")
-    assert [m["message"] for m in messages] == ["hello", "y" * 40_000, "newer export of the same chat"]
+    assert [m["message"] for m in messages] == ["hello", "y" * 40_000, "newer export of the same chat", "ok"]
 
     rows = fetch_all(engine, "SELECT id, processed_at, error_count, error_message FROM general.chat_uploads")
     by_id = {r["id"]: r for r in rows}
     assert all(by_id[u["id"]]["processed_at"] is not None for u in uploads[:2])
-    refused = by_id[uploads[2]["id"]]
-    # Failed at once, with a reason the user can act on
-    assert refused["processed_at"] is None and refused["error_count"] == 5
-    assert refused["error_message"] == (
-        "Another chat named 'Family' already exists and shares too few messages with this one: "
-        "rename the file, or the folder of a Slack channel, to import it as a separate chat"
-    )
+    for upload in uploads[2:]:
+        refused = by_id[upload["id"]]
+        # Failed at once, with a reason the user can act on
+        assert refused["processed_at"] is None and refused["error_count"] == 5
+        assert refused["error_message"] == (
+            "Another chat named 'Family' already exists and shares too few messages with this one: "
+            "rename the file, or the folder of a Slack channel, to import it as a separate chat"
+        )
