@@ -22,11 +22,15 @@ __all__ = (
     "MistralGroupEmbeddings",
     "Requests",
     "RequestType",
+    "Sorter",
     "UsageToken",
 )
 
 
 MISTRAL_EMBED_VECTOR_SIZE = 1024
+
+# Who sorts an account's messages into discussions: our worker, or the owner's own agent
+Sorter = Literal["polarsen", "agent"]
 
 
 @dataclass
@@ -51,7 +55,8 @@ class GroupMethod(TableID):
         return {x["internal_code"]: x["id"] for x in _data}
 
     async def upsert(self, conn: asyncpg.Connection) -> int:
-        _data = super().data
+        # Without the id of an earlier save, which may have been rolled back
+        _data = {k: v for k, v in super().data.items() if k != "id"}
         _id = await insert_returning(
             conn, "ai.message_group_methods", _data, returning="id", on_conflict="ON CONFLICT DO NOTHING"
         )

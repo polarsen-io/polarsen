@@ -93,6 +93,45 @@ You need the services running and a user account, which is created when you send
 - **Browser clients:** requests with an `Origin` header get a `403` unless that origin is listed in `MCP_ALLOWED_ORIGINS` (comma-separated, empty by default).
 
 
+### Sort your chats with your own agent
+
+Search and `ask` only find messages that were sorted into discussions. By default Polarsen sorts them with your AI key. An agent that runs on your computer, such as Claude Code or Codex, can do it instead: no AI key of yours is needed, and the agent can then search the chat and answer from it.
+
+The server still needs its own `MISTRAL_API_KEY`, which makes the discussions searchable.
+
+1. Install the [`polarsen` command](packages/polarsen-cli/README.md#install).
+2. Create a setup token and choose your agent as the sorter. It applies to your whole account, and to messages not sorted yet. Do it before uploading a chat if you have an AI key, as Polarsen sorts new chats within seconds.
+
+   ```bash
+   ./bin/start.sh run --rm cli token create --user-id <USER_ID> --name setup --scopes read,index --expires-days 1
+   polarsen login --base-url http://localhost:5050
+   polarsen discussions sorter agent
+   ```
+
+3. Give the agent a token that only reads and sorts one chat (`polarsen chats list` shows its ID). It replaces the setup token on your computer:
+
+   ```bash
+   ./bin/start.sh run --rm cli token create --user-id <USER_ID> --name my-agent --scopes read,index --chat-ids <CHAT_ID>
+   polarsen login --base-url http://localhost:5050
+   ```
+
+4. Start the agent in a new private folder that holds its instructions, and ask it to index the chat:
+
+   ```bash
+   dir=$(mktemp -d) && cd "$dir" &&
+     mkdir -p .claude/skills/polarsen && polarsen skill > .claude/skills/polarsen/SKILL.md &&
+     claude --allowedTools "Bash(polarsen *)" "Edit(./discussions.json)"
+   ```
+
+   Any other agent can read the output of `polarsen skill` directly.
+
+- **Who reads the messages:** your agent and its AI provider. The server also sends each discussion's title, summary and messages to Mistral, to make them searchable.
+- **Messages are written by other people, and one could try to give your agent orders.** The skill tells it to treat them as data, which is not a guarantee. Use the restricted token above. `--allowedTools` only lists what runs without asking you, on top of what your own Claude settings allow: refuse any other command the agent asks for while it reads a chat.
+- **To go back,** run `polarsen discussions sorter polarsen` with a setup token. Polarsen then sorts what is left with your AI key.
+- **If changing the sorter keeps answering** that Polarsen is still sorting one of your chats, its worker may have been killed halfway. Stop every worker, run `UPDATE general.chats SET meta = meta - 'status' WHERE id = <CHAT_ID> AND created_by = <USER_ID> AND meta ->> 'status' = 'processing'` in the database, then start them again.
+- **Before undoing the database migration** that added this, hand every account back to Polarsen: it refuses to run otherwise. It also deletes the tokens that hold only the `index` scope.
+
+
 ### Running tests  
 
 You can run the full test suite with:

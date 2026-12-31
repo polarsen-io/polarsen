@@ -1,6 +1,6 @@
 from collections.abc import Iterable
 import datetime as dt
-from typing import Annotated, Literal, TypedDict
+from typing import Annotated, Literal, NotRequired, TypedDict
 
 from padwan_ai import (
     GEMINI_MODELS,
@@ -15,6 +15,7 @@ from padwan_ai import (
 from pydantic import BaseModel, Field, field_validator
 
 from polarsen.common.utils import AISource
+from polarsen.db.ai import Sorter
 from .data import UserMeta
 
 __all__ = (
@@ -107,6 +108,7 @@ class User(TypedDict):
     api_keys: Annotated[dict[AISource, str] | None, Field(description="Configured provider keys or presence map")]
     meta: Annotated[dict | None, Field(description="User preferences and metadata")]
     uploads: Annotated[list[ChatUpload], Field(description="Active chat export uploads owned by the user")]
+    sorter: NotRequired[Annotated[Sorter, Field(description="Who sorts the user's messages into discussions")]]
 
 
 class EmbeddingResult(TypedDict):

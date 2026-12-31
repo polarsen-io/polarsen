@@ -151,7 +151,8 @@ _GET_USER_QUERY = """
                          last_name,
                          telegram_id,
                          api_keys,
-                         meta
+                         meta,
+                         sorter
                   from general.users
                   where telegram_id = $1
                   """

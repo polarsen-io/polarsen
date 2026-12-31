@@ -2,7 +2,7 @@ import typing
 from dataclasses import dataclass, field
 from enum import Enum
 from http import HTTPStatus
-from typing import TypedDict
+from typing import Literal, TypedDict
 
 import msgspec
 import niquests
@@ -52,6 +52,7 @@ class User:
     api_keys: dict[AISource, str] = field(default_factory=dict)
     chats: list[models.Chat] = field(default_factory=list)
     uploads: list[models.ChatUpload] = field(default_factory=list)
+    sorter: Literal["polarsen", "agent"] = "polarsen"
     selected_chat_id: int | None = None
     selected_model: str | None = None
     state: UserState = UserState.NORMAL
@@ -78,6 +79,11 @@ class User:
     def selected_model_api_key(self) -> str | None:
         """Get the API key for the selected model, or None if no model is selected or no API key is set."""
         return self.api_keys.get(self.selected_model_source)
+
+    @property
+    def needs_ai_key(self) -> bool:
+        """Whether uploads wait for a key: without one, only the user's own agent sorts messages."""
+        return self.sorter != "agent" and not any(self.api_keys.values())
 
     @property
     def data(self) -> models.NewUser:
@@ -178,6 +184,7 @@ class User:
         self.api_keys = {k: v for k, v in (data.get("api_keys") or {}).items() if is_valid_source(k)}
         self.chats = data.get("chats", [])
         self.uploads = data.get("uploads", [])
+        self.sorter = data.get("sorter", "polarsen")
         chat_ids = {chat["id"] for chat in self.chats}
         if self.selected_chat_id not in chat_ids:
             self.selected_chat_id = None
