@@ -295,7 +295,9 @@ def test_slack_user_only_reaches_its_own_archives(client, anon_client, engine, s
     keyless = next(model["name"] for model in MODELS if model["source"] == "gemini")
     resp = client.put("/slack/models/selected", params=_ASKER, json={"model": keyless})
     assert resp.status_code == HTTPStatus.BAD_REQUEST and resp.json()["error_code"] == "missing_api_key"
-    assert client.put("/slack/models/selected", params=_ASKER, json={"model": "gpt-4.1"}).status_code == HTTPStatus.OK
+    assert (
+        client.put("/slack/models/selected", params=_ASKER, json={"model": "gpt-6-luna"}).status_code == HTTPStatus.OK
+    )
     with engine.cursor() as cur:
         cur.execute(
             "UPDATE general.users SET meta = meta || jsonb_build_object('slack_selected_chat_id', %s::bigint) "
@@ -323,7 +325,11 @@ def test_slack_user_only_reaches_its_own_archives(client, anon_client, engine, s
     assert _linked_users(engine)[f"{_TEAM}:U0ASKER"] == owner["id"]
     # The Telegram bot's own selection is left alone
     meta = fetch_all(engine, "SELECT meta FROM general.users WHERE id = %s", owner["id"])[0]["meta"]
-    assert meta == {"selected_chat_id": None, "slack_selected_chat_id": chat_b["id"], "slack_selected_model": "gpt-4.1"}
+    assert meta == {
+        "selected_chat_id": None,
+        "slack_selected_chat_id": chat_b["id"],
+        "slack_selected_model": "gpt-6-luna",
+    }
 
     # Same limiter as /v1: once it is used up there, Slack is refused too
     while ask_rate_limiter.check(owner["id"]) is None:
@@ -372,7 +378,7 @@ def test_slack_app_links_then_answers_privately(client, engine, slack_env, loop,
             _link,
             slash("ask too early"),
             slash(f"chats {chat_a['id']}"),
-            slash("model gpt-4.1"),
+            slash("model gpt-6-luna"),
             slash("chats"),
             dm(question, subtype="file_share"),
             slash("ask " + "why? " * 3),
@@ -399,7 +405,7 @@ def test_slack_app_links_then_answers_privately(client, engine, slack_env, loop,
     assert "polarsen link " in dms[0] and dms[1] == escaped_answer
     assert "looks like an API key" in dms[2] and "polarsen keys set" in dms[2]
     assert "/polarsen chats" in replies[0]
-    assert f"`{chat_a['id']}`" in replies[1] and "gpt-4.1" in replies[2]
+    assert f"`{chat_a['id']}`" in replies[1] and "gpt-6-luna" in replies[2]
     assert "← current" in replies[3] and replies[4] == escaped_answer
     assert "no longer linked" in replies[5] and "polarsen link " in replies[6]
     assert "/polarsen unlink" in replies[7] and "polarsen link " in replies[8]
