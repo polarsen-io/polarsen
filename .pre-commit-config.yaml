@@ -13,8 +13,8 @@ repos:
         entry: bash bin/gen-api-model.sh
         language: system
         pass_filenames: false
-        # Run only when files in polarsen/api/ change
-        files: ^polarsen/api/
+        # The API also uses types from outside polarsen/api/
+        files: ^polarsen/
         stages: [pre-commit]
         verbose: true
       - id: hadolint
