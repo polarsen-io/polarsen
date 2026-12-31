@@ -63,14 +63,12 @@ async def _unless_stopped[T](shutdown_event: asyncio.Event, work: Coroutine[obje
     task, stop = asyncio.create_task(work), asyncio.create_task(shutdown_event.wait())
     try:
         await asyncio.wait({task, stop}, return_when=asyncio.FIRST_COMPLETED)
-        if task.done():
-            return task.result()
+        return task.result() if task.done() else None
+    finally:
+        stop.cancel()
         task.cancel()
         with contextlib.suppress(asyncio.CancelledError, Exception):
             await task
-        return None
-    finally:
-        stop.cancel()
 
 
 async def _wait_or_stop(shutdown_event: asyncio.Event, delay: float) -> bool:
@@ -162,7 +160,8 @@ class SlackApp:
             while True:
                 read = asyncio.create_task(socket.receive())
                 await asyncio.wait({read, stop}, return_when=asyncio.FIRST_COMPLETED)
-                if not read.done():
+                if stop.done():
+                    # Even with a message at hand: left unacknowledged, it is delivered again after the restart
                     read.cancel()
                     with contextlib.suppress(asyncio.CancelledError, Exception):
                         await read
@@ -215,15 +214,18 @@ class SlackApp:
             logs.warning(f"Ignoring unreadable Slack {envelope.type} payload")
             return
         key = key or envelope.envelope_id
-        # A request still running may have been pushed out of the seen ones by later deliveries
         if key is None or key in self._seen or key in self._tasks:
             handler.close()
             return
+        task = self._tasks[key] = asyncio.create_task(self._guard(handler))
+        task.add_done_callback(lambda _: self._finished(key))
+
+    def _finished(self, key: str) -> None:
+        """Remember a request from its end, so that later ones do not push it out while it runs."""
+        self._tasks.pop(key, None)
         self._seen[key] = None
         if len(self._seen) > _MAX_SEEN:
             self._seen.popitem(last=False)
-        task = self._tasks[key] = asyncio.create_task(self._guard(handler))
-        task.add_done_callback(lambda _: self._tasks.pop(key, None))
 
     async def _guard(self, handler: Coroutine[object, object, None]) -> None:
         try:

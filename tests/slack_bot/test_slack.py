@@ -283,8 +283,6 @@ def test_drain_drops_answers_past_the_deadline(loop, monkeypatch, caplog):
     monkeypatch.setattr(app_module, "_DRAIN_TIMEOUT", 0.01)
     # One slot, so the second answer is cancelled before it ever started
     monkeypatch.setattr(app_module, "_MAX_CONCURRENT", 1)
-    # The second request pushes the first out of the seen ones, but its retry must not run twice
-    monkeypatch.setattr(app_module, "_MAX_SEEN", 1)
 
     async def _stuck(*_: object) -> ApiResponse:
         await asyncio.Event().wait()
@@ -300,6 +298,48 @@ def test_drain_drops_answers_past_the_deadline(loop, monkeypatch, caplog):
 
     loop.run_until_complete(_run())
     assert not app._tasks and "Dropped 2 unfinished" in caplog.text
+
+
+def test_long_answer_is_remembered_after_shorter_ones(loop, monkeypatch):
+    """Requests that came and went while an answer was prepared do not make its retry a new question."""
+    monkeypatch.setattr(app_module, "_MAX_SEEN", 1)
+    gate = asyncio.Event()
+    asked: list[object] = []
+
+    async def _answer(*args: object) -> ApiResponse:
+        asked.append(args)
+        await gate.wait()
+        return ApiResponse(status_code=200, content=b'{"response":"fine"}')
+
+    app = SlackApp(SlackClient(APP_TOKEN, BOT_TOKEN, session=FakeSlack([], asyncio.Event())), PolarsenApi(_answer))
+
+    async def _deliver(message: dict[str, object]) -> None:
+        app._dispatch(msgspec.json.decode(msgspec.json.encode(message), type=Envelope))
+        await asyncio.sleep(0.01)
+
+    async def _run() -> None:
+        long = dm("long", event_id="Ev-long")
+        for message in (long, dm("ignored", bot_id="B1"), dm("ignored", bot_id="B1"), long):
+            await _deliver(message)
+        gate.set()
+        await app.drain()
+        await _deliver(long)
+
+    loop.run_until_complete(_run())
+    assert len(asked) == 1
+
+
+def test_shutdown_wins_over_a_busy_socket(loop):
+    """Messages that keep coming do not delay shutdown; what is not acknowledged is delivered again later."""
+    shutdown = asyncio.Event()
+
+    async def _stop() -> None:
+        shutdown.set()
+
+    slack = FakeSlack([[{"type": "hello"}, _stop, *(dm("late") for _ in range(50))]], shutdown)
+    app = SlackApp(SlackClient(APP_TOKEN, BOT_TOKEN, session=slack), PolarsenApi(_NoApi()))
+    loop.run_until_complete(asyncio.wait_for(app.run(shutdown), timeout=5))
+    assert [kind for kind, _ in slack.log].count("ack") <= 1
 
 
 def test_shutdown_interrupts_a_reconnection(loop, monkeypatch):
