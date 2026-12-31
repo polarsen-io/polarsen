@@ -119,6 +119,11 @@ def _load_one(message: dict[str, object]) -> list[tuple[str, str, str | None]]:
         pytest.param(slack_message(TS, "<@U2> has joined", subtype="channel_join"), [], id="join-skipped"),
         pytest.param(slack_message(TS, "edited", subtype="message_changed"), [], id="edit-record-skipped"),
         pytest.param(slack_message(TS, ""), [], id="empty-skipped"),
+        pytest.param(
+            slack_message(TS, "&amp;" * 10_000 + "<@U2> end"),
+            [("ali", "&" * 10_000 + "@Bob Stone end", None)],
+            id="entities-count-once-decoded",
+        ),
         pytest.param(slack_message(TS, "x" * 50_000), [("ali", "x" * 40_000, None)], id="capped-at-slack-limit"),
     ],
 )
@@ -253,11 +258,13 @@ def test_slack_file_tokens_are_never_kept(message, expected_text, caplog):
 
 
 def test_slack_folder_of_two_channels_belongs_to_neither():
-    files = gen_slack_export({"channels.json": TWO_GENERAL, "C2F/2024-01-01.json": []})
+    folders = ("C0123456789/2024-01-01.json", "TEAM-OPS/2024-01-01.json")
+    files = gen_slack_export({"channels.json": TWO_GENERAL, **dict.fromkeys(folders, [])})
     refs = SlackSource().list_chats(make_zip(files), "export.zip")
     assert refs == [
-        ChatRef("C2F", "C2F"),
+        ChatRef("C0123456789", "C0123456789"),
         DM,
+        ChatRef("TEAM-OPS", "TEAM-OPS", stable_code=False),
         ChatRef("general", "general", stable_code=False),
         ChatRef("random", "random", stable_code=False),
     ]
@@ -271,7 +278,7 @@ def test_slack_reply_to_a_reply_is_unlinked():
     assert [m.reply_to_code for m in archive.messages] == [None, codes[0], None, None]
 
 
-def test_slack_repeated_names_are_not_expanded():
+def test_slack_repeated_names_are_not_expanded(monkeypatch):
     """A long name repeated in a message or a member list costs no more memory than what is kept of it."""
     files = {
         "users.json": [{"id": "U", "profile": {"display_name": "n" * 200}}],
@@ -289,6 +296,9 @@ def test_slack_repeated_names_are_not_expanded():
     assert [len(m.text) for m in archive.messages] == [slack.MAX_TEXT_LENGTH]
     # Written out, each would take 40 MB
     assert peak < 25_000_000, f"{peak:,}"
+    monkeypatch.setattr(slack, "MAX_CHAT_CHARS", slack.MAX_TEXT_LENGTH - 1)
+    with pytest.raises(ArchiveError, match="too large"):
+        list(SlackSource().load(data, "export.zip"))
 
 
 def _bomb() -> bytes:
@@ -359,6 +369,7 @@ REFS = [ChatRef("C1", "general"), ChatRef("C2", "Random"), ChatRef("D1", "ali, B
             REFS, ["nope"], pytest.raises(ChatChoiceError, match="No conversation named 'nope'"), id="unknown"
         ),
         pytest.param(REFS, ["ali, bob"], pytest.raises(ChatChoiceError, match="use their code"), id="ambiguous-name"),
+        pytest.param([ChatRef("C2", "a"), ChatRef("c2", "b")], ["C2"], nullcontext(["C2"]), id="exact-code-first"),
         pytest.param([], ["*"], pytest.raises(ArchiveError, match="no conversation"), id="empty-export"),
     ],
 )

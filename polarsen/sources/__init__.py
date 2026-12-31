@@ -64,6 +64,7 @@ def choose_chats(refs: Sequence[ChatRef], choices: Sequence[str] | None) -> list
     if ALL_CHATS in wanted:
         return sorted(ref.code for ref in refs)
 
+    codes_in_export = {ref.code for ref in refs}
     by_code = {ref.code.casefold(): ref.code for ref in refs}
     by_name: dict[str, list[str]] = {}
     for ref in refs:
@@ -72,7 +73,8 @@ def choose_chats(refs: Sequence[ChatRef], choices: Sequence[str] | None) -> list
     codes: set[str] = set()
     for choice in wanted:
         key = _normalise(choice)
-        code = by_code.get(choice.casefold()) or by_code.get(key)
+        # The exact code first: a folder can be named like the id of another conversation
+        code = choice if choice in codes_in_export else by_code.get(choice.casefold()) or by_code.get(key)
         if code is None:
             named = by_name.get(key, [])
             if len(named) > 1:

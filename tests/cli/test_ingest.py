@@ -726,9 +726,10 @@ def test_process_uploads_cleans_messages_and_refuses_another_chat_with_the_same_
     owner = gen_user()
     exports = [
         [["m1", "hel\x00lo"], ["m2", "y" * 50_000]],
-        [["m2", "y" * 50_000], ["m3", "newer export of the same chat"]],
-        # One short message in common, as two families can have
-        [["m1", "hello"], ["x1", "another chat"], ["x2", "that is also named Family"]],
+        [["m1", "hello"], ["m2", "y" * 50_000], ["m3", "newer export of the same chat"], ["m4", "ok"]],
+        # Another family with a short message in common, then with half of them
+        [["m4", "ok"], ["x5", "another chat"]],
+        [["m1", "hello"], ["x2", "another chat"], ["x3", "that is also named Family"], ["m4", "ok"]],
     ]
     uploads = []
     for idx, export in enumerate(exports):
@@ -756,15 +757,16 @@ def test_process_uploads_cleans_messages_and_refuses_another_chat_with_the_same_
         m["internal_code"]: m["message"]
         for m in fetch_all(engine, "SELECT internal_code, message FROM general.chat_messages")
     }
-    assert messages == {"m1": "hello", "m2": "y" * 40_000, "m3": "newer export of the same chat"}
+    assert messages == {"m1": "hello", "m2": "y" * 40_000, "m3": "newer export of the same chat", "m4": "ok"}
 
     rows = fetch_all(engine, "SELECT id, processed_at, error_count, error_message FROM general.chat_uploads")
     by_id = {r["id"]: r for r in rows}
     assert all(by_id[u["id"]]["processed_at"] is not None for u in uploads[:2])
-    refused = by_id[uploads[2]["id"]]
-    # Failed at once, with a reason the user can act on
-    assert refused["processed_at"] is None and refused["error_count"] == 5
-    assert refused["error_message"] == (
-        "Another chat named 'Family' already exists and shares too few messages with this one: "
-        "rename the file, or the folder of a Slack channel, to import it as a separate chat"
-    )
+    for upload in uploads[2:]:
+        refused = by_id[upload["id"]]
+        # Failed at once, with a reason the user can act on
+        assert refused["processed_at"] is None and refused["error_count"] == 5
+        assert refused["error_message"] == (
+            "Another chat named 'Family' already exists and shares too few messages with this one: "
+            "rename the file, or the folder of a Slack channel, to import it as a separate chat"
+        )

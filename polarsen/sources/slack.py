@@ -21,6 +21,8 @@ MAX_ENTRY_BYTES = 64 * 1024 * 1024
 MAX_TOTAL_BYTES = 1024 * 1024 * 1024
 # Slack truncates a message text past this length
 MAX_TEXT_LENGTH = 40_000
+# Repeated names make a text far longer than its JSON
+MAX_CHAT_CHARS = 512 * 1024 * 1024
 MAX_NAME_LENGTH = 200
 MAX_CODE_LENGTH = 99
 _MAX_BLOCK_DEPTH = 8
@@ -32,6 +34,7 @@ _INDEX_FILES = (("channels.json", False), ("groups.json", False), ("mpims.json",
 # slackdump's folder of downloaded files, never a conversation
 _UPLOADS_FOLDER = "__uploads"
 _DAY_FILE_RE = re.compile(r"\d{4}-\d{2}-\d{2}\.json")
+_CONVERSATION_ID_RE = re.compile(r"[CDG][A-Z0-9]{7,}")
 _TS_RE = re.compile(r"(\d{1,11})(?:\.(\d{1,9}))?")
 _REFERENCE_RE = re.compile(r"<([^<>]*)>")
 # File links of an export made with a token carry it in their query string (slackdump -export-token)
@@ -220,8 +223,8 @@ class _Export:
         found = {code: c for code, c in found.items() if folders[c.folder] == 1}
         for folder in sorted(self.days):
             if folders[folder] != 1 and 0 < len(folder) <= MAX_CODE_LENGTH and folder not in found:
-                # Slack lower-cases channel names, so an upper-case folder is a conversation id
-                found[folder] = _Conversation(ChatRef(folder, folder, stable_code=folder.isupper()), folder)
+                is_id = _CONVERSATION_ID_RE.fullmatch(folder) is not None
+                found[folder] = _Conversation(ChatRef(folder, folder, stable_code=is_id), folder)
         return sorted(found.values(), key=lambda c: c.ref.code)
 
 
@@ -306,14 +309,14 @@ class _Resolver:
     def _pieces(self, raw: str) -> Iterator[str]:
         end = 0
         for match in _REFERENCE_RE.finditer(raw):
-            yield raw[end : match.start()]
-            yield self._reference(match)
+            yield _unescape(raw[end : match.start()])
+            yield _unescape(self._reference(match))
             end = match.end()
-        yield raw[end:]
+        yield _unescape(raw[end:])
 
     def text(self, raw: object) -> str:
         """Resolve mentions, links and entities of a mrkdwn text."""
-        return _unescape(_join(self._pieces(raw))) if isinstance(raw, str) else ""
+        return _join(self._pieces(raw)) if isinstance(raw, str) else ""
 
     def blocks(self, blocks: object) -> str:
         """Return the text of Block Kit blocks."""
@@ -433,12 +436,17 @@ class SlackSource:
                     continue
                 # A message exported twice keeps its last version
                 messages: dict[str, ArchiveMessage] = {}
+                nb_chars = 0
                 for day in sorted(export.days.get(conversation.folder, ())):
                     origin = f"{conversation.folder}/{day}"
                     for item in export.read_list(origin):
                         message = resolver.message(item, origin)
-                        if message is not None:
-                            messages[message.code] = message
+                        if message is None:
+                            continue
+                        messages[message.code] = message
+                        nb_chars += len(message.text)
+                        if nb_chars > MAX_CHAT_CHARS:
+                            raise ArchiveError("A conversation of the export is too large")
                 yield ChatExport(
                     ref=conversation.ref,
                     messages=sorted(_only_roots_have_replies(messages), key=lambda m: (m.sent_at, m.code)),
