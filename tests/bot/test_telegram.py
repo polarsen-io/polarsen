@@ -549,6 +549,15 @@ _TOO_BIG = _FakeResponse(
             id="telegram-json",
         ),
         pytest.param(
+            "result.json",
+            b"\xef\xbb\xbf" + b" \n" * 200 + _TELEGRAM_JSON,
+            None,
+            _GET_FILE_OK,
+            ("telegram", "application/json"),
+            "History received",
+            id="telegram-json-after-bom-and-blanks",
+        ),
+        pytest.param(
             "WhatsApp Chat with Ann.txt",
             _TELEGRAM_JSON,
             70,
@@ -559,6 +568,9 @@ _TOO_BIG = _FakeResponse(
         ),
         pytest.param(
             "data.json", b'{"users": []}', 13, _GET_FILE_OK, None, "neither a Telegram export", id="other-json"
+        ),
+        pytest.param(
+            "result.json", b'{"messages": []}', 16, _GET_FILE_OK, None, "neither a Telegram export", id="no-chat-header"
         ),
         pytest.param(
             "notes.txt", b"shopping list\n", 14, _GET_FILE_OK, None, "neither a Telegram export", id="other-text"

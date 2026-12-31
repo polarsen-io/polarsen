@@ -21,6 +21,13 @@ __all__ = ("MAX_TEXT_BYTES", "MAX_ZIP_ENTRIES", "WhatsAppSource")
 
 MAX_TEXT_BYTES = 64 * 1024 * 1024
 MAX_ZIP_ENTRIES = 25_000
+# Bound the memory a file of tiny messages or empty lines can take
+MAX_MESSAGES = 500_000
+MAX_LINES = 5_000_000
+# File systems stop at 255: a longer name is hostile
+_MAX_NAME_CHARS = 255
+# Lines sharing an unknown time marker before they are a time format and not quoted text
+_MIN_UNKNOWN_HEADERS = 3
 
 _ZIP_MAGIC = b"PK\x03\x04"
 _ZIP_ENTRY_MAGIC = b"PK\x01\x02"
@@ -285,6 +292,7 @@ _GENERIC_STEMS = frozenset(
 _COPY_SUFFIX_RE = re.compile(r"\s*\(\d{1,4}\)$")
 _SPACES_RE = re.compile(r"\s+")
 _QUOTES = frozenset('"“”„«»')
+_SEVERAL_TEXTS = "The ZIP holds several text files: send the chat's .txt on its own"
 _MAX_SENDER_CHARS = 100
 _MAX_COLON_PREFIX_CHARS = 40
 
@@ -301,6 +309,15 @@ class _Head(NamedTuple):
     period: str | None
     rest: str
     line: str
+
+
+class _UnknownHead(NamedTuple):
+    """A header-shaped line whose time marker is not known."""
+
+    bracket: bool
+    year_first: bool
+    marker: str
+    rest: str
 
 
 class _Entry(NamedTuple):
@@ -323,22 +340,24 @@ def _period(marker: str) -> str | None:
     return None
 
 
-def _parse_header(line: str) -> _Head | str | None:
-    """Return the header of a message line, the unknown time marker of one, or None for other lines."""
+def _parse_header(line: str) -> _Head | _UnknownHead | None:
+    """Return the header of a message line, with a known time marker or not, or None for other lines."""
     match = _HEADER_RE.match(line)
     if match is None:
         return None
     bracket = match["bracket"] is not None
     if bracket != (match["close"] is not None):
         return None
-    periods = [_period(match["pre"]), _period(match["post"] or "")]
-    if None in periods:
-        return (match["pre"] + (match["post"] or "")).strip()
     a_digits = match["a"]
     a, b, c = int(a_digits), int(match["b"]), int(match["c"])
+    year_first = len(a_digits) == 4 or a > 31
+    periods = [_period(match["pre"]), _period(match["post"] or "")]
+    if None in periods:
+        marker = (match["pre"] + (match["post"] or "")).strip().casefold()
+        return _UnknownHead(bracket, year_first, marker, line[match.end() :])
     return _Head(
         bracket=bracket,
-        year_first=len(a_digits) == 4 or a > 31,
+        year_first=year_first,
         a=a,
         b=b,
         c=c,
@@ -356,16 +375,25 @@ def _descents(dates: list[tuple[int, int, int]]) -> int:
 
 
 def _is_day_first(heads: list[_Head]) -> bool:
-    """Infer the day/month order for the whole file: a value over 12, then chronology, then day first."""
+    """Infer the day/month order for the file: a value over 12, chronology, the shorter period, else day first."""
     first_over = sum(1 for h in heads if h.a > 12)
     second_over = sum(1 for h in heads if h.b > 12)
     if first_over or second_over:
         return first_over >= second_over
     day_first = _descents([(h.c, h.b, h.a) for h in heads])
     month_first = _descents([(h.c, h.a, h.b) for h in heads])
-    if day_first == month_first:
+    if day_first != month_first:
+        return day_first < month_first
+    day_span, month_span = _span_days(heads, day_first=True), _span_days(heads, day_first=False)
+    if day_span == month_span:
         logs.warning("WhatsApp export: day/month order is ambiguous, assuming day first")
-    return day_first <= month_first
+    return day_span <= month_span
+
+
+def _span_days(heads: list[_Head], *, day_first: bool) -> int:
+    # A day or month of 0 gives no date
+    dates = [date for head in heads if (date := _to_datetime(head, day_first)) is not None]
+    return (max(dates).date() - min(dates).date()).days if dates else 0
 
 
 def _to_datetime(head: _Head, day_first: bool) -> dt.datetime | None:
@@ -492,59 +520,83 @@ def _decode(raw: bytes) -> str:
         raise ArchiveError("The file is not UTF-8 text, so it is not a WhatsApp chat export") from None
 
 
+def _add_entry(entries: list[_Entry], message: tuple[dt.datetime, list[str]] | None, system_mark: str | None) -> None:
+    if message is None:
+        return
+    split = _split_sender("\n".join(message[1]))
+    if split is None:
+        return
+    cleaned = _clean_text(split[1], system_mark)
+    if cleaned is not None:
+        entries.append(_Entry(message[0], split[0], cleaned))
+
+
 def _parse_messages(text: str) -> list[ArchiveMessage]:
     """Parse the export text into messages, in chronological order."""
-    items: list[_Head | str] = []
-    unknown_marker: str | None = None
+    if text.count("\n") > MAX_LINES:
+        raise ArchiveError(f"The chat holds more than {MAX_LINES} lines")
+    groups: list[tuple[_Head, list[str]]] = []  # each header with the lines that follow it
+    unknown: Counter[tuple[tuple[bool, bool], str]] = Counter()
+    has_unknown = False
     style: tuple[bool, bool] | None = None
     for line in text.split("\n"):
         line = line.removesuffix("\r")
         head = _parse_header(line)
-        if isinstance(head, str):
-            unknown_marker = unknown_marker or head
+        if isinstance(head, _UnknownHead):
+            has_unknown = True
+            if _split_sender(head.rest) is not None:
+                unknown[(head.bracket, head.year_first), head.marker] += 1
         elif head is not None:
             # One export has one layout: a header in another layout is quoted text
             style = style or (head.bracket, head.year_first)
             if style == (head.bracket, head.year_first):
-                items.append(head)
+                if len(groups) >= MAX_MESSAGES:
+                    raise ArchiveError(f"The chat holds more than {MAX_MESSAGES} messages")
+                groups.append((head, []))
                 continue
-        items.append(line)
+        if groups:
+            groups[-1][1].append(line)
 
-    heads = [item for item in items if isinstance(item, _Head)]
+    repeated = any(layout == style and count >= _MIN_UNKNOWN_HEADERS for (layout, _), count in unknown.items())
+    if repeated or (not groups and has_unknown):
+        raise ArchiveError("Unrecognised time format in this WhatsApp export")
+    if not groups:
+        raise ArchiveError("No WhatsApp message found: send the .txt or .zip made by “Export chat”")
+
+    heads = [head for head, _ in groups]
     system_mark: str | None = None
-    if heads and heads[0].bracket:
+    if heads[0].bracket:
         # Only iOS marks its own lines: U+200E, or U+200F on a right-to-left phone (seen before tags and dates)
         rtl = text.count("\u200f<") + text.count("\n\u200f[")
         system_mark = "\u200f" if rtl > text.count("\u200e<") + text.count("\n\u200e[") else "\u200e"
-    if not heads:
-        if unknown_marker:
-            raise ArchiveError(f"Unrecognised time format in this WhatsApp export ({unknown_marker[:20]!r})")
-        raise ArchiveError("No WhatsApp message found: send the .txt or .zip made by “Export chat”")
     day_first = heads[0].year_first or _is_day_first(heads)
-
-    raw_messages: list[tuple[dt.datetime, list[str]]] = []
-    for item in items:
-        if isinstance(item, _Head):
-            sent_at = _to_datetime(item, day_first)
-            if sent_at is not None:
-                raw_messages.append((sent_at, [item.rest]))
-                continue
-            item = item.line
-        if raw_messages:
-            raw_messages[-1][1].append(item)
+    del heads
 
     entries: list[_Entry] = []
-    for sent_at, lines in raw_messages:
-        split = _split_sender("\n".join(lines))
-        if split is None:
-            continue
-        cleaned = _clean_text(split[1], system_mark)
-        if cleaned is not None:
-            entries.append(_Entry(sent_at, split[0], cleaned))
+    message: tuple[dt.datetime, list[str]] | None = None  # the last line with a sender
+    tail: list[str] | None = None  # where stray lines go; None after a system line
+    groups.reverse()
+    while groups:  # popped so each group is freed once read
+        head, more = groups.pop()
+        sent_at = _to_datetime(head, day_first)
+        if sent_at is None:
+            if tail is not None:
+                tail.extend((head.line, *more))
+        elif _split_sender(head.rest) is not None:
+            _add_entry(entries, message, system_mark)
+            tail = [head.rest, *more]
+            message = sent_at, tail
+        elif message is not None and any(line.strip() for line in more):
+            # System lines are one line: this is a dated line quoted inside a message
+            tail = message[1]
+            tail.extend((head.line, *more))
+        else:
+            tail = None
+    _add_entry(entries, message, system_mark)
 
-    # A system line holding ": " looks like a one-off sender with a quoted name in it
+    # A system line holding ": " cuts a quoted name in two, leaving a one-off sender with an odd quote
     senders = Counter(entry.sender for entry in entries)
-    entries = [e for e in entries if senders[e.sender] > 1 or _QUOTES.isdisjoint(e.sender)]
+    entries = [e for e in entries if senders[e.sender] > 1 or sum(c in _QUOTES for c in e.sender) % 2 == 0]
     entries = _merge_colon_names(entries)
 
     seen: Counter[tuple[dt.datetime, str]] = Counter()
@@ -574,9 +626,10 @@ def _parse_messages(text: str) -> list[ArchiveMessage]:
 def _stem(filename: str) -> str:
     """File name without directories, extension and the "(1)" a phone adds to a copy."""
     stem = filename.replace("\\", "/").rsplit("/", 1)[-1].strip(_EDGES)
-    stem = unicodedata.normalize("NFC", stem)
-    if stem.casefold().endswith((".txt", ".zip")):
+    if stem[-4:].casefold() in (".txt", ".zip"):
         stem = stem[:-4]
+    # Cut before the quadratic suffix loop below
+    stem = unicodedata.normalize("NFC", stem[:_MAX_NAME_CHARS])
     while (stripped := _COPY_SUFFIX_RE.sub("", stem)) != stem:
         stem = stripped
     if " " not in stem:
@@ -610,7 +663,30 @@ def _chat_ref(filenames: list[str]) -> ChatRef:
     return ChatRef(code=_short_code(code), name=name[:200])
 
 
-def _read_zip(data: bytes) -> tuple[bytes, str]:
+def _shallowest(members: list[zipfile.ZipInfo]) -> zipfile.ZipInfo:
+    best = min(members, key=lambda i: i.filename.count("/"))
+    if sum(i.filename.count("/") == best.filename.count("/") for i in members) > 1:
+        raise ArchiveError(_SEVERAL_TEXTS)
+    return best
+
+
+def _pick_transcript(texts: list[zipfile.ZipInfo], filename: str) -> zipfile.ZipInfo:
+    """Pick the chat among the .txt members: attachments can be text files too, even one named _chat.txt."""
+    outer = _stem(filename)
+    if same := [i for i in texts if _stem(i.filename) == outer]:
+        return _shallowest(same)
+    recognised = [i for i in texts if _recognised_name(_stem(i.filename)) is not None]
+    if len(recognised) == 1:
+        return recognised[0]
+    if not recognised:
+        if ios := [i for i in texts if i.filename.rsplit("/", 1)[-1].casefold() == "_chat.txt"]:
+            return _shallowest(ios)
+        if len(texts) == 1:
+            return texts[0]
+    raise ArchiveError(_SEVERAL_TEXTS)
+
+
+def _read_zip(data: bytes, filename: str) -> tuple[bytes, str]:
     """Return the chat text held in an export ZIP, and its name, without extracting anything else."""
     # Counted in the raw bytes: the entry count in the ZIP header can lie
     if data.count(_ZIP_ENTRY_MAGIC) > MAX_ZIP_ENTRIES:
@@ -621,18 +697,7 @@ def _read_zip(data: bytes) -> tuple[bytes, str]:
             if not texts:
                 raise ArchiveError("The ZIP holds no WhatsApp chat (.txt file)")
 
-            def rank(info: zipfile.ZipInfo) -> tuple[int, int]:
-                base = info.filename.rsplit("/", 1)[-1]
-                folded = base.casefold()
-                if folded == "_chat.txt":
-                    return 0, 0
-                if _recognised_name(_stem(base)) is not None:
-                    return 1, len(base)
-                if "chat" in folded or "whatsapp" in folded:
-                    return 2, len(base)
-                return 3, len(base)
-
-            info = min(texts, key=rank)
+            info = _pick_transcript(texts, filename)
             with archive.open(info) as member:
                 # Bounded read: the size in the ZIP header can lie too
                 raw = member.read(MAX_TEXT_BYTES + 1)
@@ -645,7 +710,7 @@ def _read_zip(data: bytes) -> tuple[bytes, str]:
 
 def _read_export(data: bytes, filename: str) -> tuple[bytes, ChatRef]:
     if data.startswith(_ZIP_MAGIC):
-        raw, inner_name = _read_zip(data)
+        raw, inner_name = _read_zip(data, filename)
         return raw, _chat_ref([filename, inner_name])
     if len(data) > MAX_TEXT_BYTES:
         raise ArchiveError(f"The chat text is larger than {MAX_TEXT_BYTES // (1024 * 1024)} MB")

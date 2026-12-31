@@ -55,15 +55,16 @@ Export the chat on your phone, then send the file to Polarsen. Choose **Without 
 Then, either:
 
 - **Telegram bot:** pick Telegram in the share sheet and send the file to your Polarsen bot. A file saved on your phone or computer works too. Telegram lets bots download at most 20 MB.
-- **CLI:** for any size, `polarsen upload "WhatsApp Chat - Family.zip" --chat-type whatsapp`.
+- **CLI:** for larger files, `polarsen upload "WhatsApp Chat - Family.zip" --chat-type whatsapp`.
 
 Keep the file name WhatsApp gives the export: the chat is named after it, and exporting the same chat again later only adds the new messages.
 
 Limits:
 
+- The chat text is at most 64 MiB and 500,000 messages. The whole upload, ZIP included, is at most `CHAT_UPLOAD_MAX_BYTES` (256 MiB by default).
 - Text only: media, deleted messages and system lines are skipped, and a caption is kept. Exports do not say which message a reply answers.
 - Times are the local time of the phone that made the export, stored as written, without a time zone.
-- When no day in the file is above 12, the day/month order can't be told apart and day first is assumed.
+- A day above 12 decides the day/month order of the file. Otherwise the order that keeps messages chronological is used, then the one covering the shorter period, else day first.
 - WhatsApp leaves the oldest messages out of very long chats, and does not document the limit.
 - An export named like a chat you already imported, but sharing no message with it, is refused. Rename the file to import it as a separate chat.
 - A contact renamed in your phone is imported as a new sender.
