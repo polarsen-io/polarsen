@@ -86,6 +86,9 @@ def split_text(text: str, limit: int = SLACK_TEXT_LIMIT) -> list[str]:
             entity = window.rfind("&", room - 5)
             if entity != -1 and ";" not in window[entity:]:
                 cut = entity
+            # Never cut through a ``` delimiter; a longer move back than the reopened fence keeps progress
+            if rest[cut] == "`" and (before := len(rest[:cut].rstrip("`"))) > len(_FENCE) + 1:
+                cut = before
         chunk, rest = rest[:cut].rstrip(), rest[cut + skip :].lstrip("\n")
         # A code block cut in two is closed here and reopened in the next message
         if chunk.count(_FENCE) % 2:

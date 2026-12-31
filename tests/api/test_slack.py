@@ -7,8 +7,9 @@ import pytest
 from tracktolib.pg_sync import fetch_all, insert_many
 
 from polarsen import env
+from polarsen.api.models import MODELS
 from polarsen.api.v1 import ask_rate_limiter
-from polarsen.db.identities import LINK_CODE_MAX_ATTEMPTS, IdentityLinkCode
+from polarsen.db.identities import LINK_CODE_MAX_ATTEMPTS, IdentityLinkCode, UserIdentity
 from polarsen.db.tokens import UserToken
 from polarsen.slack_bot import app as app_module, slack as slack_module
 from polarsen.slack_bot.app import SlackApp
@@ -233,7 +234,21 @@ def test_link_slack_account(client, engine, slack_env, token, prepare, expected_
     assert client.get("/slack/chats", params=_ASKER).status_code == HTTPStatus.NOT_FOUND
 
 
-def test_slack_user_only_reaches_its_own_archives(client, anon_client, engine, slack_env):
+def test_link_code_is_dropped_when_linked_meanwhile(client, engine, slack_env, monkeypatch):
+    create = IdentityLinkCode.create
+
+    async def _create_then_link(conn, **kwargs) -> str:
+        code = await create(conn, **kwargs)
+        _link_to_other(engine, client, code, slack_env["other"]["id"])
+        return code
+
+    monkeypatch.setattr(IdentityLinkCode, "create", _create_then_link)
+    resp = client.post("/slack/link-codes", params=_ASKER, json={})
+    assert resp.status_code == HTTPStatus.CONFLICT and resp.json()["error_code"] == "already_exists", resp.text
+    assert fetch_all(engine, "SELECT code_prefix FROM general.identity_link_codes") == []
+
+
+def test_slack_user_only_reaches_its_own_archives(client, anon_client, engine, slack_env, monkeypatch):
     owner, other = slack_env["owner"], slack_env["other"]
     chat_a, chat_b, foreign_chat = slack_env["chat_a"], slack_env["chat_b"], slack_env["foreign_chat"]
     ask = {"question": "What happened?"}
@@ -277,6 +292,9 @@ def test_slack_user_only_reaches_its_own_archives(client, anon_client, engine, s
     resp = client.put("/slack/chats/selected", params=_ASKER, json={"chat_id": foreign_chat["id"]})
     assert resp.status_code == HTTPStatus.NOT_FOUND
     assert client.put("/slack/models/selected", params=_ASKER, json={"model": "nope"}).status_code == 422
+    keyless = next(model["name"] for model in MODELS if model["source"] == "gemini")
+    resp = client.put("/slack/models/selected", params=_ASKER, json={"model": keyless})
+    assert resp.status_code == HTTPStatus.BAD_REQUEST and resp.json()["error_code"] == "missing_api_key"
     assert client.put("/slack/models/selected", params=_ASKER, json={"model": "gpt-4.1"}).status_code == HTTPStatus.OK
     with engine.cursor() as cur:
         cur.execute(
@@ -293,6 +311,16 @@ def test_slack_user_only_reaches_its_own_archives(client, anon_client, engine, s
     resp = client.post("/slack/ask", params=_ASKER, json=ask)
     assert resp.status_code == HTTPStatus.OK and resp.json()["response"] == _ANSWER
     assert slack_env["asked"] == [chat_b["id"]]
+
+    # A link re-made for someone else after the caller was resolved is not removed
+    async def _previous_owner(*_: object) -> int:
+        return other["id"]
+
+    with monkeypatch.context() as patch:
+        patch.setattr(UserIdentity, "get_user_id", _previous_owner)
+        resp = client.delete("/slack/link", params=_ASKER)
+    assert resp.status_code == HTTPStatus.NOT_FOUND and resp.json()["error_code"] == "user_not_found"
+    assert _linked_users(engine)[f"{_TEAM}:U0ASKER"] == owner["id"]
     # The Telegram bot's own selection is left alone
     meta = fetch_all(engine, "SELECT meta FROM general.users WHERE id = %s", owner["id"])[0]["meta"]
     assert meta == {"selected_chat_id": None, "slack_selected_chat_id": chat_b["id"], "slack_selected_model": "gpt-4.1"}

@@ -31,9 +31,17 @@ _MAX_DM_MESSAGES = 20
 _MAX_LISTED = 50
 _MAX_SEEN = 2048
 _MAX_CONCURRENT = 16
+# Handler tasks held at once, running or waiting for a slot
+_MAX_TASKS = 64
+_HANDLED_TYPES = ("events_api", "slash_commands")
+# Under the container's stop_grace_period (130s)
+_DRAIN_TIMEOUT = 120.0
 _MAX_BACKOFF = 60.0
 _TRUNCATED = "\n_(answer cut short)_"
-_API_KEY_RE = re.compile(r"(sk-|xai-|gsk_|AIza)[A-Za-z0-9_\-]{16,}")
+# AI provider, Polarsen and Slack credentials; the lookbehind spares words such as "task-management"
+_SECRET_RE = re.compile(
+    r"(?<![A-Za-z0-9])(?:(?:sk-|xai-|gsk_|AIza|pls_)[\w-]{16,}|(?:xox[a-z]|xapp)-[\w-]{10,})", re.ASCII
+)
 _KEYS_HINT = "Add it from your terminal with `polarsen keys set <provider>`. Never paste an API key in Slack."
 
 _HELP = "\n".join(
@@ -119,9 +127,16 @@ class SlackApp:
         await self.drain()
 
     async def drain(self) -> None:
-        """Wait for the answers still being prepared."""
-        if self._tasks:
-            await asyncio.gather(*self._tasks, return_exceptions=True)
+        """Wait for the answers still being prepared, dropping those that miss the deadline."""
+        if not self._tasks:
+            return
+        _, pending = await asyncio.wait(self._tasks, timeout=_DRAIN_TIMEOUT)
+        if not pending:
+            return
+        for task in pending:
+            task.cancel()
+        await asyncio.gather(*pending, return_exceptions=True)
+        logs.warning(f"Dropped {len(pending)} unfinished Slack answers")
 
     async def _serve(self, socket: SlackSocket, shutdown_event: asyncio.Event) -> bool:
         """Read one connection until it ends; return whether it was a working one."""
@@ -141,6 +156,10 @@ class SlackApp:
                     if envelope is None:
                         logs.info("Slack closed the connection; reconnecting")
                         return greeted
+                    if envelope.type in _HANDLED_TYPES and len(self._tasks) >= _MAX_TASKS:
+                        # Left unacknowledged so Slack delivers it again later
+                        logs.warning(f"Too many pending requests; deferring a Slack {envelope.type} envelope")
+                        continue
                     if envelope.envelope_id:
                         # Acknowledge before any work: Slack redelivers what is not acknowledged quickly
                         await socket.ack(envelope.envelope_id)
@@ -191,14 +210,18 @@ class SlackApp:
         task.add_done_callback(self._tasks.discard)
 
     async def _guard(self, handler: Coroutine[object, object, None]) -> None:
-        async with self._slots:
-            try:
-                await handler
-            except Exception as exc:
-                # Only the error type: a message could quote Slack or API content
-                if sentry.capture_exception is not None:
-                    sentry.capture_exception(exc)
-                logs.error(f"Slack handler failed ({type(exc).__name__})")
+        try:
+            async with self._slots:
+                try:
+                    await handler
+                except Exception as exc:
+                    # Only the error type: a message could quote Slack or API content
+                    if sentry.capture_exception is not None:
+                        sentry.capture_exception(exc)
+                    logs.error(f"Slack handler failed ({type(exc).__name__})")
+        finally:
+            # A task cancelled while waiting for a slot never started its handler
+            handler.close()
 
     def _dm_reply(self, channel: str, thread_ts: str | None) -> Reply:
         """Answer in the thread of the question, as the Telegram bot answers in its topic."""
@@ -230,7 +253,7 @@ class SlackApp:
             or event.user in (None, self.bot_user_id, "USLACKBOT")
         ):
             return
-        if not callback.team_id or not event.channel or not event.user:
+        if not callback.team_id or not event.channel or not event.user or not event.reply_thread_ts:
             return
         question = unescape(event.text or "").strip()
         if not question:
@@ -305,8 +328,11 @@ class SlackApp:
         )
 
     async def _ask(self, user: SlackUser, question: str) -> str:
-        if _API_KEY_RE.fullmatch(question):
-            return f"That looks like an API key, so it was not used. Revoke it, since it was typed here. {_KEYS_HINT}"
+        if _SECRET_RE.search(question):
+            return (
+                "That looks like an API key or token, so the message was not used."
+                f" Revoke it, since it was typed here. {_KEYS_HINT}"
+            )
         return to_mrkdwn(await self.api.ask(user, question)) or "_(empty answer)_"
 
     async def _chats(self, user: SlackUser, argument: str) -> str:

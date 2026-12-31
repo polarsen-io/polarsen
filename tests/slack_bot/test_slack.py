@@ -9,7 +9,7 @@ import pytest
 
 from polarsen.slack_bot import app as app_module, slack as slack_module
 from polarsen.slack_bot.app import SlackApp
-from polarsen.slack_bot.data import ApiResponse, PolarsenApi
+from polarsen.slack_bot.data import ApiResponse, PolarsenApi, SlackUser
 from polarsen.slack_bot.slack import Envelope, SlackClient, SlackError, SlackRateLimit
 from tests.slack_bot.fakes import APP_TOKEN, BOT_TOKEN, FakeResponse, FakeSlack, Step, dm, slash
 
@@ -128,6 +128,7 @@ def test_socket_reconnects_acknowledges_and_ignores(loop, no_wait, caplog):
         dm("mention in a channel <@UBOT>", channel="C0GENERAL", channel_type="channel"),
         dm("   "),
         dm("", subtype="file_share"),
+        dm("nothing to reply under", ts=None),
         {
             "type": "events_api",
             "envelope_id": "env-mention",
@@ -141,7 +142,12 @@ def test_socket_reconnects_acknowledges_and_ignores(loop, no_wait, caplog):
         {"type": "events_api", "envelope_id": "env-broken", "payload": "not an object"},
     ]
     scripts: list[list[Step]] = [
-        [{"type": "hello"}, TimeoutError(), *ignored, {"type": "disconnect", "reason": "refresh_requested"}],
+        [
+            {"type": "hello"},
+            niquests.ReadTimeout("Read timed out."),
+            *ignored,
+            {"type": "disconnect", "reason": "refresh_requested"},
+        ],
         [{"type": "hello"}, OSError("connection reset")],
         [{"type": "hello"}, None],
         [{"type": "hello"}],
@@ -217,6 +223,79 @@ def test_dm_is_answered_in_its_thread(loop, event, thread_ts):
     loop.run_until_complete(_deliver())
     sent = slack.sent("chat.postMessage")
     assert len(sent) == 2 and {body["thread_ts"] for body in sent} == {thread_ts}
+
+
+@pytest.mark.parametrize(
+    "question,refused",
+    [
+        pytest.param("sk-proj-abcdefghijklmnopqrstuvwxyz", True, id="key-alone"),
+        pytest.param("why does sk-proj-abcdefghijklmnopqrstuvwxyz fail?", True, id="key-in-a-sentence"),
+        pytest.param("use OPENAI_API_KEY=sk-abcdefghijklmnopqrst", True, id="key-after-equals"),
+        pytest.param("is xoxb-1234567890-abcdef valid?", True, id="slack-bot-token"),
+        pytest.param("is xapp-1-A0-1234567890 valid?", True, id="slack-app-token"),
+        pytest.param(f"my token is pls_{'a1B2' * 8}, ok?", True, id="polarsen-token"),
+        pytest.param("who does the task-management-of-the-team?", False, id="hyphenated-task"),
+        pytest.param("read the risk-assessment-for-2026-plan", False, id="hyphenated-risk"),
+        pytest.param("what is the pls_ prefix for?", False, id="bare-prefix"),
+    ],
+)
+def test_question_holding_a_credential_is_not_asked(loop, question, refused):
+    asked: list[object] = []
+
+    async def _answer(*args: object) -> ApiResponse:
+        asked.append(args)
+        return ApiResponse(status_code=200, content=b'{"response":"fine"}')
+
+    app = SlackApp(SlackClient(APP_TOKEN, BOT_TOKEN), PolarsenApi(_answer))
+    text = loop.run_until_complete(app._ask(SlackUser("T0TEAM", "U0ASKER", None), question))
+    assert ("looks like an API key" in text, len(asked)) == (refused, 0 if refused else 1)
+
+
+def test_full_app_leaves_requests_for_slack_to_redeliver(loop, no_wait, monkeypatch, caplog):
+    monkeypatch.setattr(app_module, "_MAX_TASKS", 1)
+    caplog.set_level(logging.DEBUG, logger="polarsen")
+    gate = asyncio.Event()
+
+    async def _answer(*_: object) -> ApiResponse:
+        await gate.wait()
+        return ApiResponse(status_code=200, content=b'{"response":"fine"}')
+
+    async def _release() -> None:
+        gate.set()
+        await app.drain()
+
+    first, deferred, later = dm("first"), dm("private deferred"), dm("later")
+    command = slash("ask private command")
+    other: dict[str, object] = {"type": "interactive", "envelope_id": "env-other", "payload": {}}
+    shutdown = asyncio.Event()
+    slack = FakeSlack([[{"type": "hello"}, first, deferred, command, other, _release, later, None]], shutdown)
+    app = SlackApp(SlackClient(APP_TOKEN, BOT_TOKEN, session=slack), PolarsenApi(_answer))
+    loop.run_until_complete(asyncio.wait_for(app.run(shutdown), timeout=10))
+
+    acked = [value for kind, value in slack.log if kind == "ack"]
+    assert acked == [first["envelope_id"], other["envelope_id"], later["envelope_id"]]
+    assert len(slack.sent("chat.postMessage")) == 2
+    assert "Too many pending requests" in caplog.text and "private" not in caplog.text
+
+
+def test_drain_drops_answers_past_the_deadline(loop, monkeypatch, caplog):
+    monkeypatch.setattr(app_module, "_DRAIN_TIMEOUT", 0.01)
+    # One slot, so the second answer is cancelled before it ever started
+    monkeypatch.setattr(app_module, "_MAX_CONCURRENT", 1)
+
+    async def _stuck(*_: object) -> ApiResponse:
+        await asyncio.Event().wait()
+        raise AssertionError("unreachable")
+
+    app = SlackApp(SlackClient(APP_TOKEN, BOT_TOKEN, session=FakeSlack([], asyncio.Event())), PolarsenApi(_stuck))
+
+    async def _run() -> None:
+        for text in ("one", "two"):
+            app._dispatch(msgspec.json.decode(msgspec.json.encode(dm(text)), type=Envelope))
+        await asyncio.wait_for(app.drain(), timeout=5)
+
+    loop.run_until_complete(_run())
+    assert not app._tasks and "Dropped 2 unfinished" in caplog.text
 
 
 def test_slack_session_gives_up_on_a_silent_peer(loop):

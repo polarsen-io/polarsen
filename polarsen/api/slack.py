@@ -3,7 +3,6 @@ from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel, ConfigDict, Field
 from starlette import status
 
-from polarsen.common.utils import get_source_from_model
 from polarsen.db.identities import LINK_CODE_TTL_MINUTES, IdentityLinkCode, UserIdentity
 from polarsen.db.tokens import AuthenticatedToken
 from .data import User as UserDB
@@ -71,6 +70,14 @@ def _external_id(
     return UserIdentity.slack_external_id(team_id, slack_user_id)
 
 
+def _not_linked() -> APIException:
+    return APIException(
+        status_code=status.HTTP_404_NOT_FOUND,
+        reason="This Slack user is not linked to a Polarsen account",
+        error_code=ErrorCode.user_not_found,
+    )
+
+
 async def _linked_user(
     external_id: str = Depends(_external_id),
     conn: asyncpg.Connection = Depends(get_conn),
@@ -78,11 +85,7 @@ async def _linked_user(
     """Resolve the Slack identity to its linked user, with the read and ask rights a link grants."""
     user_id = await UserIdentity.get_user_id(conn, "slack", external_id)
     if user_id is None:
-        raise APIException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            reason="This Slack user is not linked to a Polarsen account",
-            error_code=ErrorCode.user_not_found,
-        )
+        raise _not_linked()
     return AuthenticatedToken(token_id=0, user_id=user_id, scopes=frozenset({"read", "ask"}), allowed_chat_ids=None)
 
 
@@ -93,30 +96,33 @@ async def _slack_create_link_code(
     conn: asyncpg.Connection = Depends(get_conn),
 ) -> SlackLinkCode:
     """Issue the one-time code an unlinked Slack user passes to `polarsen link`."""
-    if await UserIdentity.get_user_id(conn, "slack", external_id) is not None:
-        raise APIException(
-            status_code=status.HTTP_409_CONFLICT,
-            reason="This Slack user is already linked to a Polarsen account",
-            error_code=ErrorCode.already_exists,
+    # Checked after the code is stored, so a link made meanwhile is seen and the code rolled back
+    async with conn.transaction():
+        code = await IdentityLinkCode.create(
+            conn,
+            provider="slack",
+            external_id=external_id,
+            workspace_name=body.workspace_name,
+            account_name=body.account_name,
         )
-    code = await IdentityLinkCode.create(
-        conn,
-        provider="slack",
-        external_id=external_id,
-        workspace_name=body.workspace_name,
-        account_name=body.account_name,
-    )
+        if await UserIdentity.get_user_id(conn, "slack", external_id) is not None:
+            raise APIException(
+                status_code=status.HTTP_409_CONFLICT,
+                reason="This Slack user is already linked to a Polarsen account",
+                error_code=ErrorCode.already_exists,
+            )
     return SlackLinkCode(code=code, expires_in_minutes=LINK_CODE_TTL_MINUTES)
 
 
 @slack.delete("/link")
 async def _slack_unlink(
     external_id: str = Depends(_external_id),
-    _auth: AuthenticatedToken = Depends(_linked_user),
+    auth: AuthenticatedToken = Depends(_linked_user),
     conn: asyncpg.Connection = Depends(get_conn),
 ) -> Status:
     """Remove the link between the Slack user and its Polarsen account."""
-    await UserIdentity.unlink(conn, "slack", external_id)
+    if not await UserIdentity.unlink(conn, "slack", external_id, user_id=auth.user_id):
+        raise _not_linked()
     return Status(status="ok", message="Unlinked")
 
 
@@ -148,18 +154,23 @@ async def _slack_select_chat(
     return Status(status="ok", message=f"Selected chat {body.chat_id}")
 
 
+async def _usable_models(conn: asyncpg.Connection, user_id: int) -> list[AIModel]:
+    """Return the models of the providers the user has stored an API key for."""
+    with_key = await UserDB.list_api_key_sources(conn, user_id)
+    return [model for model in MODELS if with_key.get(model["source"])]
+
+
 @slack.get("/models")
 async def _slack_list_models(
     auth: AuthenticatedToken = Depends(_linked_user),
     conn: asyncpg.Connection = Depends(get_conn),
 ) -> SlackModels:
     """List the models the linked user can use with the API keys they stored, and the selected one."""
-    with_key = await UserDB.list_api_key_sources(conn, auth.user_id)
     meta = await UserDB.get_meta(conn, auth.user_id)
     selected = meta.get(_MODEL_KEY)
     return SlackModels(
         selected_model=selected if isinstance(selected, str) else None,
-        models=[model for model in MODELS if with_key.get(model["source"])],
+        models=await _usable_models(conn, auth.user_id),
     )
 
 
@@ -170,14 +181,19 @@ async def _slack_select_model(
     conn: asyncpg.Connection = Depends(get_conn),
 ) -> Status:
     """Choose the model that answers the linked user's questions."""
-    try:
-        get_source_from_model(body.model)
-    except ValueError as exc:
+    source = next((model["source"] for model in MODELS if model["name"] == body.model), None)
+    if source is None:
         raise APIException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            reason=str(exc),
+            reason=f"Unknown model name {body.model!r}",
             error_code=ErrorCode.invalid_value,
-        ) from exc
+        )
+    if all(model["name"] != body.model for model in await _usable_models(conn, auth.user_id)):
+        raise APIException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            reason=f"No API key configured for {source}",
+            error_code=ErrorCode.missing_api_key,
+        )
     await UserDB.merge_meta(conn, auth.user_id, {_MODEL_KEY: body.model})
     return Status(status="ok", message=f"Selected model {body.model}")
 

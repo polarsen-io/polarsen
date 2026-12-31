@@ -56,6 +56,9 @@ def test_to_mrkdwn(markdown: str, expected: str):
         pytest.param("z" * 230, 100, ["z" * 92, "z" * 92, "z" * 46], id="hard-cut"),
         pytest.param("y" * 90 + "&amp;" + "y" * 20, 100, ["y" * 90, "&amp;" + "y" * 20], id="entity-kept-whole"),
         pytest.param(
+            "z" * 90 + "```" + "c" * 20 + "```", 100, ["z" * 90, "```" + "c" * 20 + "```"], id="fence-kept-whole"
+        ),
+        pytest.param(
             "```\n" + "\n".join(["line"] * 30) + "\n```",
             100,
             None,
