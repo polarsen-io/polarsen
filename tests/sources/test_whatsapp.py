@@ -74,10 +74,16 @@ def test_parsing_matrix(platform, clock, order, sep, year_digits):
             id="chronology-says-month-first",
         ),
         pytest.param(
-            ["01/02/2024, 10:00 - A: x", "02/03/2024, 10:00 - A: y"],
-            [(2, 1), (3, 2)],
+            ["01/02/2024, 10:00 - A: x", "01/02/2024, 10:01 - A: y"],
+            [(2, 1), (2, 1)],
             True,
             id="still-ambiguous-day-first-with-warning",
+        ),
+        pytest.param(
+            ["01/02/2024, 10:00 - A: x", "01/03/2024, 10:00 - A: y", "01/04/2024, 10:00 - A: z"],
+            [(1, 2), (1, 3), (1, 4)],
+            False,
+            id="shorter-period-decides",
         ),
         pytest.param(
             ["01/02/2024, 10:00 - A: x", "01/13/2024, 10:00 - A: y", "02/01/2024, 10:00 - A: z"],
@@ -171,6 +177,40 @@ def test_lines_senders_and_placeholders():
     ]
 
 
+_HI = "12/01/2024, 10:00 - Ann: hi"
+_AGENDA = "12/05/24, 14:00 meeting - Room B: laptop"
+
+
+@pytest.mark.parametrize(
+    "lines,expected",
+    [
+        pytest.param(
+            [_HI, _AGENDA, _AGENDA],
+            [("Ann", f"hi\n{_AGENDA}\n{_AGENDA}")],
+            id="unknown-marker-below-threshold-is-text",
+        ),
+        pytest.param(
+            [_HI, "12/01/2024, 11:00 - agenda", "bring snacks"],
+            [("Ann", "hi\n12/01/2024, 11:00 - agenda\nbring snacks")],
+            id="senderless-multi-line-is-text",
+        ),
+        pytest.param([_HI, "12/01/2024, 11:00 - Ann left", ""], [("Ann", "hi")], id="system-line-dropped"),
+        pytest.param(
+            [_HI, '12/01/2024, 10:01 - Bo "Junior" Jones: yo'],
+            [("Ann", "hi"), ('Bo "Junior" Jones', "yo")],
+            id="one-off-sender-with-quoted-nickname",
+        ),
+        pytest.param(
+            [_HI, '12/01/2024, 10:01 - Ann changed the subject to "Trip: 2024"'],
+            [("Ann", "hi")],
+            id="subject-change-dropped",
+        ),
+    ],
+)
+def test_line_attribution(lines, expected):
+    assert [(m.sender_name, m.text) for m in _load("\n".join(lines))] == expected
+
+
 def test_reimport_keeps_codes():
     older = [
         "12/01/2024, 10:01 - Ann: ok",
@@ -220,6 +260,42 @@ def test_zip_with_media():
     assert source.list_chats(android, "upload.zip")[0].name == "Rome"
 
 
+_OTHER = b"[13/01/2024, 10:00:00] Eve: attached\n"
+_ROME = "WhatsApp Chat with Rome.txt"
+
+
+@pytest.mark.parametrize(
+    "members,filename,expectation",
+    [
+        pytest.param(
+            {"_chat.txt": _OTHER, _ROME: _CHAT}, "WhatsApp Chat with Rome.zip", nullcontext(), id="attached-chat-txt"
+        ),
+        pytest.param(
+            {"WhatsApp Chat with Al.txt": _OTHER, _ROME: _CHAT},
+            "WhatsApp Chat with Rome.zip",
+            nullcontext(),
+            id="outer-name-decides",
+        ),
+        pytest.param({"old/_chat.txt": _OTHER, "_chat.txt": _CHAT}, "Trip.zip", nullcontext(), id="shallowest"),
+        pytest.param(
+            {"WhatsApp Chat with Al.txt": _OTHER, _ROME: _CHAT},
+            "Trip.zip",
+            pytest.raises(ArchiveError, match="several text files"),
+            id="two-transcripts",
+        ),
+        pytest.param(
+            {"a.txt": _OTHER, "chat notes.txt": _CHAT},
+            "Trip.zip",
+            pytest.raises(ArchiveError, match="several text files"),
+            id="two-unnamed-texts",
+        ),
+    ],
+)
+def test_zip_transcript(members, filename, expectation):
+    with expectation:
+        assert [m.text for m in _load(_zip(members), filename)] == ["hello", "hi"]
+
+
 @pytest.mark.parametrize(
     "data,filename,expectation",
     [
@@ -247,8 +323,24 @@ def test_zip_with_media():
         pytest.param(
             b"12/01/2024, 10:00 xyz - Ann: hi\n",
             _NAME,
-            pytest.raises(ArchiveError, match="time format"),
+            pytest.raises(ArchiveError, match="time format in this WhatsApp export$"),
             id="unknown-am-pm",
+        ),
+        pytest.param(
+            b"12/01/2024, 10:00 - Ann: hi\n"
+            + b"12/01/2024, 10:01 xyz - Bob: yo\n12/01/2024, 10:02 XYZ - Bob: yo\n" * 2,
+            _NAME,
+            pytest.raises(ArchiveError, match="time format"),
+            id="repeated-unknown-marker-after-a-valid-header",
+        ),
+        pytest.param(
+            b"12/01/2024, 10:00 - Ann: hi\n" * 4,
+            _NAME,
+            pytest.raises(ArchiveError, match="more than 3 messages"),
+            id="too-many-messages",
+        ),
+        pytest.param(
+            _CHAT + b"\n" * 20, _NAME, pytest.raises(ArchiveError, match="more than 20 lines"), id="too-many-lines"
         ),
         pytest.param(
             b"PK\x03\x04 not really a zip",
@@ -283,6 +375,8 @@ def test_zip_with_media():
 def test_bad_files(monkeypatch, data, filename, expectation):
     monkeypatch.setattr(whatsapp, "MAX_TEXT_BYTES", 1024 * 1024)
     monkeypatch.setattr(whatsapp, "MAX_ZIP_ENTRIES", 50)
+    monkeypatch.setattr(whatsapp, "MAX_MESSAGES", 3)
+    monkeypatch.setattr(whatsapp, "MAX_LINES", 20)
     with expectation:
         assert _load(data, filename)
 
@@ -342,4 +436,5 @@ def test_parser_stays_fast():
     # One 8 MB line that looks like a header, a tag and an attachment all the way
     nasty = "12/01/2024, 10:00 - A: x " + "\u200e<12/01/2024, 10:00 - x.jpg (" * 250_000
     assert len(_load(f"12/01/2024, 10:00 - A: hi\n{nasty}\n" + "1" * 1_000_000)) == 2
+    assert WhatsAppSource().list_chats(_CHAT, "x" + " (1)" * 20_000 + ".txt")
     assert time.perf_counter() - start < 5

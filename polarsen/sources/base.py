@@ -12,10 +12,12 @@ class ArchiveError(ValueError):
 
 @dataclass(frozen=True, slots=True)
 class ChatRef:
-    """One conversation found in an export: its stable source code (< 100 chars) and display name."""
+    """One conversation found in an export: its source code (< 100 chars) and display name."""
 
     code: str
     name: str
+    # False when the code comes from a name that two different chats can share, not from a platform id
+    stable_code: bool = True
 
 
 @dataclass(frozen=True, slots=True)
@@ -40,11 +42,6 @@ class ChatExport:
 
 class ChatSource(Protocol):
     """Reader for one platform's export file."""
-
-    @property
-    def stable_chat_ids(self) -> bool:
-        """Whether a chat's code is a platform id, not derived from a name two different chats can share."""
-        ...
 
     def list_chats(self, data: bytes, filename: str) -> list[ChatRef]:
         """List the conversations in the export without parsing their messages."""

@@ -4,9 +4,9 @@ import json
 import re
 import zipfile
 import zlib
-from collections.abc import Collection, Iterator, Mapping
-from dataclasses import dataclass
-from typing import ClassVar
+from collections import Counter
+from collections.abc import Collection, Iterable, Iterator, Mapping
+from dataclasses import dataclass, replace
 
 from .base import ArchiveError, ArchiveMessage, ChatExport, ChatRef
 
@@ -81,6 +81,18 @@ _SKIPPED_SUBTYPES = frozenset(
 def _clean(text: str, limit: int) -> str:
     # PostgreSQL text cannot hold NUL
     return text.replace("\x00", "").strip()[:limit]
+
+
+def _join(pieces: Iterable[str], separator: str = "", limit: int = MAX_TEXT_LENGTH) -> str:
+    """Join pieces until limit characters: what is cut anyway is never built, however many names it repeats."""
+    kept: list[str] = []
+    length = 0
+    for piece in pieces:
+        kept.append(piece[:limit])
+        length += len(kept[-1]) + len(separator)
+        if length >= limit:
+            break
+    return separator.join(kept)
 
 
 def _redact_credentials(text: str) -> str:
@@ -186,7 +198,7 @@ class _Export:
     def conversations(self, users: Mapping[str, str]) -> list[_Conversation]:
         """List the conversations of the index files, then the folders none of them names."""
         found: dict[str, _Conversation] = {}
-        folders: set[str] = set()
+        folders: Counter[str] = Counter()
         for index_name, named_after_members in _INDEX_FILES:
             if index_name not in self._names:
                 continue
@@ -197,15 +209,19 @@ class _Export:
                 raw_name = item.get("name")
                 name = raw_name if isinstance(raw_name, str) and raw_name.strip() else code
                 # The help page names a folder after "that channel name or conversation ID"
-                folder = name if name in self.days or code not in self.days else code
+                folder = code if code in self.days else name
                 members = item.get("members")
                 if named_after_members and isinstance(members, list) and members:
-                    name = ", ".join(users.get(m, m) for m in members if isinstance(m, str)) or name
+                    names = (users.get(m, m) for m in members if isinstance(m, str))
+                    name = _join(names, ", ", MAX_NAME_LENGTH) or name
                 found[code] = _Conversation(ChatRef(code=code, name=_clean(name, MAX_NAME_LENGTH) or code), folder)
-                folders.add(folder)
+                folders[folder] += 1
+        # Nothing tells which of two conversations a shared folder belongs to: offer the folder instead
+        found = {code: c for code, c in found.items() if folders[c.folder] == 1}
         for folder in sorted(self.days):
-            if folder not in folders and 0 < len(folder) <= MAX_CODE_LENGTH and folder not in found:
-                found[folder] = _Conversation(ChatRef(code=folder, name=folder), folder)
+            if folders[folder] != 1 and 0 < len(folder) <= MAX_CODE_LENGTH and folder not in found:
+                # Slack lower-cases channel names, so an upper-case folder is a conversation id
+                found[folder] = _Conversation(ChatRef(folder, folder, stable_code=folder.isupper()), folder)
         return sorted(found.values(), key=lambda c: c.ref.code)
 
 
@@ -243,7 +259,7 @@ def _rich_text(element: object, users: Mapping[str, str], channels: Mapping[str,
     children = element.get("elements")
     if isinstance(children, list):
         separator = "\n" if element.get("type") in ("rich_text", "rich_text_list") else ""
-        return separator.join(_rich_text(child, users, channels, depth + 1) for child in children)
+        return _join((_rich_text(child, users, channels, depth + 1) for child in children), separator)
     match element.get("type"):
         case "text":
             return str(element.get("text") or "")
@@ -287,27 +303,32 @@ class _Resolver:
             return label or f"@{keyword}"
         return _link(label, target.removeprefix("mailto:"))
 
+    def _pieces(self, raw: str) -> Iterator[str]:
+        end = 0
+        for match in _REFERENCE_RE.finditer(raw):
+            yield raw[end : match.start()]
+            yield self._reference(match)
+            end = match.end()
+        yield raw[end:]
+
     def text(self, raw: object) -> str:
         """Resolve mentions, links and entities of a mrkdwn text."""
-        if not isinstance(raw, str):
-            return ""
-        return _unescape(_REFERENCE_RE.sub(self._reference, raw))
+        return _unescape(_join(self._pieces(raw))) if isinstance(raw, str) else ""
 
     def blocks(self, blocks: object) -> str:
         """Return the text of Block Kit blocks."""
-        if not isinstance(blocks, list):
-            return ""
-        parts: list[str] = []
-        for block in blocks:
+        return _join((part for part in self._block_texts(blocks) if part.strip()), "\n")
+
+    def _block_texts(self, blocks: object) -> Iterator[str]:
+        for block in self._items(blocks):
             if not isinstance(block, dict):
                 continue
             if block.get("type") == "rich_text":
-                parts.append(_rich_text(block, self.users, self.channels))
+                yield _rich_text(block, self.users, self.channels)
                 continue
             for item in (block.get("text"), *self._items(block.get("fields")), *self._items(block.get("elements"))):
                 if isinstance(item, dict):
-                    parts.append(self.text(item.get("text")))
-        return "\n".join(part for part in parts if part.strip())
+                    yield self.text(item.get("text"))
 
     @staticmethod
     def _items(value: object) -> list[object]:
@@ -315,19 +336,20 @@ class _Resolver:
 
     def attachments(self, attachments: object) -> str:
         """Return the text of legacy attachments."""
-        parts: list[str] = []
+        return _join(self._attachment_texts(attachments), "\n")
+
+    def _attachment_texts(self, attachments: object) -> Iterator[str]:
         for attachment in self._items(attachments):
             if not isinstance(attachment, dict):
                 continue
             texts = [self.text(attachment.get(key)) for key in ("pretext", "title", "text")]
             texts = [t for t in texts if t.strip()] or [self.text(attachment.get("fallback"))]
-            parts.extend(t for t in texts if t.strip())
-        return "\n".join(parts)
+            yield from (t for t in texts if t.strip())
 
     def files(self, files: object) -> str:
         """Name the files shared without any text."""
-        names = [f.get("title") or f.get("name") for f in self._items(files) if isinstance(f, dict)]
-        return "\n".join(f"[file: {name}]" for name in names if isinstance(name, str) and name.strip())
+        names = (f.get("title") or f.get("name") for f in self._items(files) if isinstance(f, dict))
+        return _join((f"[file: {name}]" for name in names if isinstance(name, str) and name.strip()), "\n")
 
     def sender(self, msg: Mapping[str, object]) -> tuple[str, str]:
         """Return the code and name of a member or bot."""
@@ -381,12 +403,15 @@ class _Resolver:
         )
 
 
+def _only_roots_have_replies(messages: Mapping[str, ArchiveMessage]) -> list[ArchiveMessage]:
+    """Unlink replies to a reply, which Slack never makes: a long chain of them would be slow to save."""
+    replies = {m.code for m in messages.values() if m.reply_to_code is not None}
+    return [replace(m, reply_to_code=None) if m.reply_to_code in replies else m for m in messages.values()]
+
+
 @dataclass(frozen=True, slots=True)
 class SlackSource:
     """Reader for the ZIP of a Slack workspace export."""
-
-    # Chats are identified by a platform id, never by their name
-    stable_chat_ids: ClassVar[bool] = True
 
     def list_chats(self, data: bytes, filename: str) -> list[ChatRef]:
         """List the channels and direct messages of the export without parsing their messages."""
@@ -415,7 +440,8 @@ class SlackSource:
                         if message is not None:
                             messages[message.code] = message
                 yield ChatExport(
-                    ref=conversation.ref, messages=sorted(messages.values(), key=lambda m: (m.sent_at, m.code))
+                    ref=conversation.ref,
+                    messages=sorted(_only_roots_have_replies(messages), key=lambda m: (m.sent_at, m.code)),
                 )
         finally:
             export.close()

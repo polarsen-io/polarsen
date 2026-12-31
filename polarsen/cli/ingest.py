@@ -26,12 +26,6 @@ def _redact_urls(message: str) -> str:
     return _URL_RE.sub("[URL REDACTED]", message)
 
 
-async def _lock_chat_ingest(conn: asyncpg.Connection, owner_id: int, chat_type_id: int, internal_code: str) -> None:
-    """Serialize concurrent uploads of the same owner's archive."""
-    lock_key = f"{owner_id}:{chat_type_id}:{internal_code}"
-    await conn.execute("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", lock_key)
-
-
 async def _process_upload(
     client: niquests.AsyncSession,
     conn: asyncpg.Connection,
@@ -59,26 +53,24 @@ async def _process_upload(
                     raise FileNotFoundError(f"Failed to fetch the file of chat upload {upload_id} from S3")
                 chats = source.load(export, upload["filename"], codes=upload["chat_codes"])
                 del export  # as large as the parsed messages; the reader drops it as soon as it can
-                chat_ids: list[int] = []
-                for chat in chats:
-                    await _lock_chat_ingest(conn, upload["uploaded_by"], upload["chat_type_id"], chat.ref.code)
-                    chat_id = await save_chat_export(
-                        conn,
-                        chat,
-                        created_by=upload["uploaded_by"],
-                        chat_type_id=upload["chat_type_id"],
-                        stable_chat_ids=source.stable_chat_ids,
+                chat_ids = [
+                    await save_chat_export(
+                        conn, chat, created_by=upload["uploaded_by"], chat_type_id=upload["chat_type_id"]
                     )
-                    chat_ids.append(chat_id)
+                    for chat in chats
+                ]
                 if not chat_ids:
                     raise ArchiveError("The export holds none of the chosen conversations")
                 await ChatUpload.mark_processed(conn, upload_id=upload_id, chat_ids=chat_ids)
             return chat_ids
         except Exception as e:
             safe_err = _redact_urls(error_text(e))
-            logger.error(f"Failed to process chat upload {upload_id}: {safe_err}")
             # An unreadable export stays unreadable: its reason is kept for the user and it is not retried
             unreadable = isinstance(e, ArchiveError)
+            # That reason names chats and files of the export, so it is not logged
+            logger.error(
+                f"Failed to process chat upload {upload_id}: {'unreadable export' if unreadable else safe_err}"
+            )
             error_count = await ChatUpload.mark_error(
                 conn,
                 upload_id=upload_id,

@@ -40,13 +40,7 @@ async def ingest_export(
     async with get_conn(pg_url) as conn:
         async with conn.transaction():
             for chat in source.load(file.read_bytes(), file.name):
-                await save_chat_export(
-                    conn,
-                    chat,
-                    created_by=created_by,
-                    chat_type_id=CHAT_TYPE_IDS[chat_source],
-                    stable_chat_ids=source.stable_chat_ids,
-                )
+                await save_chat_export(conn, chat, created_by=created_by, chat_type_id=CHAT_TYPE_IDS[chat_source])
 
 
 @chat_group.command("process-uploads")

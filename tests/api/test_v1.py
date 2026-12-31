@@ -508,11 +508,9 @@ def test_v1_upload_supersedes_only_own_failed_upload(
 class _FileNamedChatSource:
     """Fake reader of a source without platform ids: the chat code comes from the file name."""
 
-    stable_chat_ids = False
-
     def list_chats(self, data: bytes, filename: str) -> list[ChatRef]:
         name = filename.rsplit(".", 1)[0]
-        return [ChatRef(code=name.casefold(), name=name)]
+        return [ChatRef(code=name.casefold(), name=name, stable_code=False)]
 
     def load(self, data: bytes, filename: str, *, codes=None):
         yield ChatExport(
