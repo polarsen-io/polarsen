@@ -696,11 +696,17 @@ class _NamedChatSource:
         return [ChatRef(code="family", name="Family", stable_code=False)]
 
     def load(self, data: bytes, filename: str, *, codes=None):
-        sent_at = dt.datetime(2024, 1, 1, 10, 0, 0, tzinfo=dt.UTC)
         yield ChatExport(
             ref=ChatRef(code="family", name="Fam\x00ily", stable_code=False),
             messages=[
-                ArchiveMessage(code=code, sent_at=sent_at, sender_code="mum", sender_name="Mu\x00m", text=text)
+                ArchiveMessage(
+                    code=code,
+                    # One message a day, dated by the digit of its code
+                    sent_at=dt.datetime(2024, 1, int(code[1:]), tzinfo=dt.UTC),
+                    sender_code="mum",
+                    sender_name="Mu\x00m",
+                    text=text,
+                )
                 for code, text in json.loads(data)
             ],
         )
