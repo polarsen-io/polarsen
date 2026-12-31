@@ -106,7 +106,9 @@ Upload the ZIP with the [CLI](packages/polarsen-cli/README.md), choosing the cha
 polarsen upload ./slack-export.zip --chat-type slack --chat general --chat support
 ```
 
-Each chosen channel becomes its own chat. Without `--chat`, the upload is refused and the error lists the channels of the export. `--chat '*'` imports them all, and a direct message is chosen by its code (`D…`). Uploading a newer export of the same workspace adds the new messages to the existing chats.
+Each chosen channel becomes its own chat. Without `--chat`, an export holding several channels is refused and the error lists the first 50. `--chat '*'` imports them all, and a direct message is chosen by its code (`D…`). Uploading a newer export of the same workspace adds the new messages to the existing chats.
+
+Deleting a Slack chat also erases every Slack ZIP you uploaded, since any of them can hold the same channel. The other chats you imported stay.
 
 #### Without admin rights: slackdump
 

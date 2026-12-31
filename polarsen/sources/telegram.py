@@ -1,7 +1,6 @@
 from codecs import BOM_UTF8
 from collections.abc import Collection, Iterator
 from dataclasses import dataclass
-from typing import ClassVar
 
 import msgspec
 
@@ -24,9 +23,6 @@ def _strip_bom(data: bytes) -> bytes:
 @dataclass(frozen=True, slots=True)
 class TelegramSource:
     """Reader for the JSON export of one Telegram chat."""
-
-    # Chats are identified by a platform id, never by their name
-    stable_chat_ids: ClassVar[bool] = True
 
     def list_chats(self, data: bytes, filename: str) -> list[ChatRef]:
         """List the single chat of the export."""
