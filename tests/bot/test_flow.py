@@ -185,7 +185,7 @@ def test_upload_to_sources(api_url, engine, monkeypatch, lang_code: str, lang: s
     monkeypatch.setattr(bot, "API_URI", api_url)
     monkeypatch.setattr(data, "_USERS", {})
 
-    group = {"id": 1, "type": "private_group", "messages": []}
+    group = {"id": 1, "type": "private_group", "messages": [{}]}
     exports = iter(({"users": []}, *({**group, "name": name} for name in ("first", "first", "second"))))
 
     async def _download(_session, _url, **_kwargs) -> tuple[AsyncIterator[bytes], int]:
