@@ -66,7 +66,7 @@ Limits:
 - Times are the local time of the phone that made the export, stored as written, without a time zone.
 - A day above 12 decides the day/month order of the file. Otherwise the order that keeps messages chronological is used, then the one covering the shorter period, else day first.
 - WhatsApp leaves the oldest messages out of very long chats, and does not document the limit.
-- An export named like a chat you already imported, but sharing no message with it, is refused. Rename the file to import it as a separate chat.
+- An export named like a chat you already imported, but sharing too few messages with it, is refused. Rename the file to import it as a separate chat.
 - A contact renamed in your phone is imported as a new sender.
 - WhatsApp does not document the format. Phones set to English, French, German, Spanish, Italian, Portuguese and Dutch are covered best; an unknown time format is refused, not guessed.
 
@@ -131,7 +131,9 @@ Upload the ZIP with the [CLI](packages/polarsen-cli/README.md), choosing the cha
 polarsen upload ./slack-export.zip --chat-type slack --chat general --chat support
 ```
 
-Each chosen channel becomes its own chat. Without `--chat`, the upload is refused and the error lists the channels of the export. `--chat '*'` imports them all, and a direct message is chosen by its code (`D…`). Uploading a newer export of the same workspace adds the new messages to the existing chats.
+Each chosen channel becomes its own chat. Without `--chat`, an export holding several channels is refused and the error lists the first 50. `--chat '*'` imports them all, and a direct message is chosen by its code (`D…`). Uploading a newer export of the same workspace adds the new messages to the existing chats.
+
+Deleting a Slack chat also erases every Slack ZIP you uploaded, since any of them can hold the same channel. The other chats you imported stay.
 
 #### Without admin rights: slackdump
 

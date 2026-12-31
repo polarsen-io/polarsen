@@ -1,5 +1,6 @@
 import asyncio
 import os
+import uuid
 from contextlib import asynccontextmanager, nullcontext
 from pathlib import Path
 from unittest import mock
@@ -225,15 +226,17 @@ def test_several_chats_migration_round_trip_keeps_processed_uploads(engine, loop
     single = gen_chat_upload(user_id=user["id"], chat_id=chats[0]["id"], processed_at=DEFAULT_DATETIME)
     several = {
         **gen_chat_upload(user_id=user["id"], processed_at=DEFAULT_DATETIME, chat_type_id=1),
-        "chat_codes": ["C1"],
+        # More than an index entry can hold unhashed
+        "chat_codes": [uuid.uuid4().hex for _ in range(200)],
     }
     pending = gen_chat_upload(user_id=user["id"])
+    chosen = {**gen_chat_upload(user_id=user["id"], chat_type_id=1), "chat_codes": ["C1"]}
     links = [{"upload_id": several["id"], "chat_id": chat["id"]} for chat in chats]
     with engine.cursor() as cur:
         insert_many(cur, "general.users", [user])
         insert_many(cur, "general.chats", chats)
         insert_many(cur, "general.chat_uploads", [single, pending])
-        insert_many(cur, "general.chat_uploads", [several])
+        insert_many(cur, "general.chat_uploads", [several, chosen])
         insert_many(cur, "general.chat_upload_chats", [{"upload_id": single["id"], "chat_id": chats[0]["id"]}, *links])
     engine.commit()
 
@@ -253,7 +256,15 @@ def test_several_chats_migration_round_trip_keeps_processed_uploads(engine, loop
     try:
         loop.run_until_complete(_migrate("down"))
         # The previous schema wants a chat on every processed upload, and keeps chat types still in use
-        assert _uploads() == {single["id"]: chats[0]["id"], several["id"]: chats[0]["id"], pending["id"]: None}
+        assert _uploads() == {
+            single["id"]: chats[0]["id"],
+            several["id"]: chats[0]["id"],
+            pending["id"]: None,
+            chosen["id"]: None,
+        }
+        # Its choice is lost, so it must not be imported whole
+        superseded = fetch_all(engine, "SELECT id FROM general.chat_uploads WHERE superseded")
+        assert [u["id"] for u in superseded] == [chosen["id"]]
         types = fetch_all(engine, "SELECT internal_code FROM general.chat_types ORDER BY id")
         assert [t["internal_code"] for t in types] == ["telegram", "slack"]
         engine.commit()

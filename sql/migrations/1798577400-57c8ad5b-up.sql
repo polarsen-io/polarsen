@@ -47,8 +47,9 @@ ALTER TABLE general.chat_uploads
     ADD CONSTRAINT error_message_valid CHECK (LENGTH(error_message) < 1000);
 
 DROP INDEX IF EXISTS general.unique_chat_uploads;
+-- Hashed: hundreds of chosen conversations do not fit in an index entry
 CREATE UNIQUE INDEX unique_chat_uploads
-    ON general.chat_uploads (md5, user_id, COALESCE(chat_codes, '{}'::TEXT[]))
+    ON general.chat_uploads (md5, user_id, COALESCE(hash_array_extended(chat_codes, 0), 0))
     WHERE NOT superseded;
 
 -- 4. Slack truncates a message text at 40,000 characters

@@ -430,11 +430,11 @@ def test_process_uploads_isolates_failures_and_caps_retries(
     elif failure_mode == "stuck":
         _put_json(minio_client, upload_bucket, bad["file_path"], bad_group)
 
-        async def _stuck_lock(_conn, _owner_id, _chat_type_id, internal_code):
+        async def _stuck_lock(_conn, internal_code, **_):
             if internal_code == str(bad_group["id"]):
                 await asyncio.sleep(60)
 
-        monkeypatch.setattr("polarsen.cli.ingest._lock_chat_ingest", _stuck_lock)
+        monkeypatch.setattr("polarsen.db.chat.DbChat.lock_import", _stuck_lock)
         monkeypatch.setattr("polarsen.cli.ingest.UPLOAD_TIMEOUT", 2)
 
     elif failure_mode == "slack-broken-day-file":
@@ -462,14 +462,14 @@ def test_process_uploads_isolates_failures_and_caps_retries(
     expected_log = {
         "missing-s3-object": "Failed to process",
         "db-savepoint-rollback": "violates check constraint",
-        "unencodable-text": "JSON is malformed",
+        "unencodable-text": "unreadable export",
         "no-sender": "no message with a sender",
         "no-date": "has no date",
         "stuck": "TimeoutError",
-        "slack-broken-day-file": "is not valid JSON",
+        "slack-broken-day-file": "unreadable export",
     }[failure_mode]
     assert expected_log in caplog.text and "xxxx" not in caplog.text
-    assert bad["file_path"] not in caplog.text
+    assert bad["file_path"] not in caplog.text and "random" not in caplog.text
 
     uploads = {
         r["id"]: r
@@ -702,7 +702,8 @@ def test_process_uploads_cleans_messages_and_refuses_another_chat_with_the_same_
     exports = [
         f"25/01/2024, 10:00 - Mu\x00m: hel\x00lo\n25/01/2024, 10:01 - Mu\x00m: {'y' * 50_000}\n",
         f"25/01/2024, 10:01 - Mu\x00m: {'y' * 50_000}\n26/01/2024, 10:00 - Mu\x00m: newer export of the same chat\n",
-        "25/01/2024, 10:00 - Ann: another chat\n25/01/2024, 10:01 - Ann: that is also named Family\n",
+        # One short message in common, as two families can have
+        "25/01/2024, 10:00 - Mu\x00m: hel\x00lo\n25/01/2024, 10:01 - Ann: another chat also named Family\n",
     ]
     uploads = []
     for idx, export in enumerate(exports):
@@ -737,6 +738,6 @@ def test_process_uploads_cleans_messages_and_refuses_another_chat_with_the_same_
     # Failed at once, with a reason the user can act on
     assert refused["processed_at"] is None and refused["error_count"] == 5
     assert refused["error_message"] == (
-        "Another chat named 'Family' already exists and shares no message with this file: "
-        "rename the file to import it as a separate chat"
+        "Another chat named 'Family' already exists and shares too few messages with this one: "
+        "rename the file, or the folder of a Slack channel, to import it as a separate chat"
     )

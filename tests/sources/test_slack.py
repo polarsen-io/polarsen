@@ -1,5 +1,6 @@
 import datetime as dt
 import time
+import tracemalloc
 from contextlib import nullcontext
 
 import pytest
@@ -139,6 +140,7 @@ def _slackdump(files: dict[str, object], attachments: dict[str, object]) -> dict
 
 GENERAL = ChatRef("C1", "general")
 DM = ChatRef("D1", "ali, Bob Stone")
+TWO_GENERAL = [{"id": "C1", "name": "general"}, {"id": "C2", "name": "general"}]
 
 
 @pytest.mark.parametrize(
@@ -152,7 +154,7 @@ DM = ChatRef("D1", "ali, Bob Stone")
                 gen_slack_export(),
                 {"random/attachments/F1-cup.jpg": b"\xff", "general/attachments/F2-2024-01-09.json": b"{"},
             ),
-            [GENERAL, DM, ChatRef("random", "random")],
+            [GENERAL, DM, ChatRef("random", "random", stable_code=False)],
             "random",
             id="slackdump-standard",
         ),
@@ -165,9 +167,18 @@ DM = ChatRef("D1", "ali, Bob Stone")
                     "__uploads/2024-01-09.json": b"{",
                 },
             ),
-            [GENERAL, DM, ChatRef("random", "random")],
+            [GENERAL, DM, ChatRef("random", "random", stable_code=False)],
             "random",
             id="slackdump-mattermost",
+        ),
+        pytest.param(
+            {
+                **{name.replace("random/", "C2/"): content for name, content in gen_slack_export().items()},
+                "channels.json": TWO_GENERAL,
+            },
+            [GENERAL, ChatRef("C2", "general"), DM],
+            "C2",
+            id="folder-named-by-id-wins-over-a-shared-name",
         ),
     ],
 )
@@ -239,6 +250,45 @@ def test_slack_file_tokens_are_never_kept(message, expected_text, caplog):
     assert messages[-1].text == expected_text
     assert not any(TOKEN in str(m) for m in messages)
     assert TOKEN not in str(error.value) and TOKEN not in caplog.text
+
+
+def test_slack_folder_of_two_channels_belongs_to_neither():
+    files = gen_slack_export({"channels.json": TWO_GENERAL, "C2F/2024-01-01.json": []})
+    refs = SlackSource().list_chats(make_zip(files), "export.zip")
+    assert refs == [
+        ChatRef("C2F", "C2F"),
+        DM,
+        ChatRef("general", "general", stable_code=False),
+        ChatRef("random", "random", stable_code=False),
+    ]
+
+
+def test_slack_reply_to_a_reply_is_unlinked():
+    codes = [f"1704103200.00000{i}" for i in range(4)]
+    chain = [slack_message(code, "hi", thread_ts=parent) for code, parent in zip(codes, [codes[0], *codes])]
+    export = make_zip(gen_slack_export({"C9/2024-01-01.json": chain}))
+    (archive,) = SlackSource().load(export, "export.zip", codes=["C9"])
+    assert [m.reply_to_code for m in archive.messages] == [None, codes[0], None, None]
+
+
+def test_slack_repeated_names_are_not_expanded():
+    """A long name repeated in a message or a member list costs no more memory than what is kept of it."""
+    files = {
+        "users.json": [{"id": "U", "profile": {"display_name": "n" * 200}}],
+        "dms.json": [{"id": "D1", "members": ["U"] * 200_000}],
+        "D1/2024-01-01.json": [slack_message(TS, "<@U>" * 200_000, user="U")],
+    }
+    data = make_zip(files)
+    tracemalloc.start()
+    try:
+        (archive,) = SlackSource().load(data, "export.zip")
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert len(archive.ref.name) == slack.MAX_NAME_LENGTH
+    assert [len(m.text) for m in archive.messages] == [slack.MAX_TEXT_LENGTH]
+    # Written out, each would take 40 MB
+    assert peak < 25_000_000, f"{peak:,}"
 
 
 def _bomb() -> bytes:

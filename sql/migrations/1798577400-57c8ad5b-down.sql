@@ -4,20 +4,20 @@
 
 SET LOCAL lock_timeout = '5s';
 
--- 4. Longer messages are kept: the old limit is only validated when every message fits
+-- 4. Longer messages are kept
+-- NOT VALID skips a locking scan
 ALTER TABLE general.chat_messages
     DROP CONSTRAINT IF EXISTS chat_messages_message_check,
     ADD CONSTRAINT chat_messages_message_check CHECK (LENGTH(message) < 10000) NOT VALID;
 COMMENT ON CONSTRAINT chat_messages_message_check ON general.chat_messages IS NULL;
 
-DO $$
-BEGIN
-    IF NOT EXISTS (SELECT 1 FROM general.chat_messages WHERE LENGTH(message) >= 10000) THEN
-        ALTER TABLE general.chat_messages VALIDATE CONSTRAINT chat_messages_message_check;
-    END IF;
-END $$;
+-- 3. The previous release would import every conversation of a pending upload, not the chosen ones
+UPDATE general.chat_uploads
+SET superseded = TRUE
+WHERE processed_at IS NULL
+  AND chat_codes IS NOT NULL;
 
--- 3. Only the latest upload of the same bytes stays active
+-- Only the latest upload of the same bytes stays active
 UPDATE general.chat_uploads cu
 SET superseded = TRUE
 WHERE NOT cu.superseded

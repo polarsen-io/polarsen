@@ -8,7 +8,7 @@ import zlib
 from collections import Counter
 from collections.abc import Collection, Iterator
 from dataclasses import dataclass
-from typing import ClassVar, NamedTuple
+from typing import NamedTuple
 
 from polarsen.logs import logs
 from polarsen.sources.base import ArchiveError, ArchiveMessage, ChatExport, ChatRef
@@ -660,7 +660,7 @@ def _chat_ref(filenames: list[str]) -> ChatRef:
             "or rename it “WhatsApp Chat - <name>.txt”"
         )
     code = _SPACES_RE.sub(" ", unicodedata.normalize("NFKC", name).casefold()).strip()
-    return ChatRef(code=_short_code(code), name=name[:200])
+    return ChatRef(code=_short_code(code), name=name[:200], stable_code=False)
 
 
 def _shallowest(members: list[zipfile.ZipInfo]) -> zipfile.ZipInfo:
@@ -720,9 +720,6 @@ def _read_export(data: bytes, filename: str) -> tuple[bytes, ChatRef]:
 @dataclass(frozen=True, slots=True)
 class WhatsAppSource:
     """Reader for the .txt, or the .zip holding it, that WhatsApp's "Export chat" produces."""
-
-    # Chats are identified by the name of the exported file
-    stable_chat_ids: ClassVar[bool] = False
 
     def list_chats(self, data: bytes, filename: str) -> list[ChatRef]:
         """Name the chat of the export after checking that its first lines look like WhatsApp messages."""

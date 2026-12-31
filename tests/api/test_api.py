@@ -276,6 +276,35 @@ class TestDeleteChat:
             assert unlinked == [{"user_id": self.other["id"]}]
         assert self._delete(client, self.owner).status_code == HTTPStatus.NOT_FOUND
 
+    def test_deletes_every_slack_export_of_the_owner(self, client, engine, minio_client):
+        """The same ZIP can be sent again to import other channels: each copy holds the messages of the deleted chat."""
+        slack = load_chat_types(engine, as_dict=True)["slack"]["id"]
+        uploads = []
+        with engine.cursor() as cur:
+            for user, code in ((self.owner, "C1"), (self.owner, "C2"), (self.other, "C1")):
+                chat = gen_chat(created_by=user["id"])
+                upload = gen_chat_upload(
+                    user_id=user["id"], chat_id=chat["id"], processed_at=DEFAULT_DATETIME, chat_type_id=slack
+                )
+                insert_many(cur, "general.chats", [{**chat, "internal_code": code, "chat_type_id": slack}])
+                insert_many(cur, "general.chat_uploads", [{**upload, "chat_codes": [code]}])
+                self._store_file(minio_client, upload["file_path"])
+                uploads.append(upload)
+        engine.commit()
+        nb_telegram = len(fetch_all(engine, "SELECT id FROM general.chat_uploads WHERE chat_id = %s", self.kept))
+
+        resp = client.delete(f"/chats/{uploads[0]['chat_id']}", params={"user_id": self.owner["id"]})
+        assert resp.status_code == HTTPStatus.OK
+
+        kept = fetch_all(engine, "SELECT id FROM general.chat_uploads WHERE chat_type_id = %s", slack)
+        assert [u["id"] for u in kept] == [uploads[2]["id"]]
+        files = {o.object_name for o in minio_client.list_objects(env.CHAT_UPLOADS_S3_BUCKET, recursive=True)}
+        assert [u["file_path"] in files for u in uploads] == [False, False, True]
+        chats = {c["id"] for c in fetch_all(engine, "SELECT id FROM general.chats")}
+        assert uploads[0]["chat_id"] not in chats and {uploads[1]["chat_id"], self.kept} <= chats
+        kept = fetch_all(engine, "SELECT id FROM general.chat_uploads WHERE chat_id = %s", self.kept)
+        assert len(kept) == nb_telegram
+
     @pytest.mark.parametrize(
         "case,expected",
         [

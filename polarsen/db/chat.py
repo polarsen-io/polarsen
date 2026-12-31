@@ -1,5 +1,5 @@
 import datetime as dt
-from collections.abc import Collection, Iterator, Sequence
+from collections.abc import Collection, Iterable, Iterator, Sequence
 from dataclasses import dataclass, field, replace
 from itertools import batched
 from typing import Self
@@ -11,6 +11,7 @@ from tracktolib.pg import insert_many, PGConflictQuery, insert_returning
 from polarsen import env
 from polarsen.common.utils import AISource
 from polarsen.logs import logs
+from polarsen.sources import CHAT_TYPE_IDS, MULTI_CHAT_SOURCES
 from polarsen.sources.base import ArchiveError, ArchiveMessage, ChatExport, ChatRef
 from .utils import TableID
 
@@ -146,6 +147,12 @@ class DbChat(TableID):
         )
         _data = await conn.fetch(query, created_by, chat_type_id, internal_codes)
         return {x["internal_code"]: x["id"] for x in _data}
+
+    @staticmethod
+    async def lock_import(conn: asyncpg.Connection, internal_code: str, *, created_by: int, chat_type_id: int) -> None:
+        """Hold other imports of the owner's chat until the transaction ends, whether or not the chat exists yet."""
+        lock_key = f"{created_by}:{chat_type_id}:{internal_code}"
+        await conn.execute("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", lock_key)
 
     @staticmethod
     async def get_user_ids(conn: asyncpg.Connection, chat_ids: list[int]) -> dict[int, int]:
@@ -327,17 +334,30 @@ class DBChatMessage(TableID):
         )
 
     @staticmethod
-    async def is_other_chat(conn: asyncpg.Connection, internal_codes: list[str], *, chat_id: int) -> bool:
-        """Return whether the chat holds messages and none of them has one of internal_codes."""
+    async def is_other_chat(conn: asyncpg.Connection, messages: Iterable[ArchiveMessage], *, chat_id: int) -> bool:
+        """Return whether the chat holds messages, and most of those sent in the same period are not in messages."""
+        codes: list[str] = []
+        first = last = None
+        for message in messages:
+            codes.append(_strip_nul(message.code))
+            first = message.sent_at if first is None else min(first, message.sent_at)
+            last = message.sent_at if last is None else max(last, message.sent_at)
+        if not codes:
+            return False
+        # One message in common is not enough: two chats can hold the same short text in the same minute
         return await conn.fetchval(
             """
             SELECT EXISTS (SELECT 1 FROM general.chat_messages WHERE chat_id = $1)
-               AND NOT EXISTS (
-                   SELECT 1 FROM general.chat_messages WHERE chat_id = $1 AND internal_code = ANY($2::text[])
-               )
+               AND 2 * count(new.code) <= count(*)
+            FROM general.chat_messages cm
+            LEFT JOIN (SELECT DISTINCT unnest($2::text[]) AS code) new ON new.code = cm.internal_code
+            WHERE cm.chat_id = $1
+              AND (new.code IS NOT NULL OR cm.sent_at BETWEEN $3 AND $4)
             """,
             chat_id,
-            internal_codes,
+            codes,
+            first,
+            last,
         )
 
     @staticmethod
@@ -478,18 +498,20 @@ async def save_chat_export(
     *,
     created_by: int,
     chat_type_id: int,
-    stable_chat_ids: bool = True,
 ) -> int:
-    """Save one conversation of any source for created_by: chat, senders, owner link, messages and replies."""
+    """
+    Save one conversation of any source for created_by: chat, senders, owner link, messages and replies.
+    Call it in a transaction: the chat is locked until it ends.
+    """
     code, name = _strip_nul(export.ref.code), _strip_nul(export.ref.name)
-    # A code derived from the chat name can belong to another chat: only merge when the two share a message
-    if not stable_chat_ids:
+    await DbChat.lock_import(conn, code, created_by=created_by, chat_type_id=chat_type_id)
+    # A code derived from the chat name can belong to another chat: only merge when the two share their messages
+    if not export.ref.stable_code:
         existing = await DbChat.get_ids(conn, [code], created_by=created_by, chat_type_id=chat_type_id)
-        codes = [_strip_nul(m.code) for m in export.messages] if code in existing else []
-        if codes and await DBChatMessage.is_other_chat(conn, codes, chat_id=existing[code]):
+        if code in existing and await DBChatMessage.is_other_chat(conn, export.messages, chat_id=existing[code]):
             raise ArchiveError(
-                f"Another chat named {name[:100]!r} already exists and shares no message with this file: "
-                "rename the file to import it as a separate chat"
+                f"Another chat named {name[:100]!r} already exists and shares too few messages with this one: "
+                "rename the file, or the folder of a Slack channel, to import it as a separate chat"
             )
 
     await DbChat.bulk_save(
@@ -611,7 +633,7 @@ class ChatBusyError(Exception):
 class ChatArchive:
     """
     An owner's chat to delete, with the uploads to erase: its own, and failed ones that could be about it.
-    An upload that also produced other chats is erased whole: they stay, only its file goes.
+    An export that can hold several chats goes with any of them, whichever were imported: the other chats stay.
     """
 
     chat_id: int
@@ -624,12 +646,12 @@ class ChatArchive:
         """Return an owner's chat, or None if they have no such chat; nothing can write to it until the transaction ends."""
         if not conn.is_in_transaction():
             raise RuntimeError("ChatArchive.load must be called in a transaction")
-        found = await conn.fetchval(
-            "SELECT id FROM general.chats WHERE id = $1 AND created_by = $2 AND NOT quarantined FOR UPDATE",
+        chat_type_id = await conn.fetchval(
+            "SELECT chat_type_id FROM general.chats WHERE id = $1 AND created_by = $2 AND NOT quarantined FOR UPDATE",
             chat_id,
             created_by,
         )
-        if found is None:
+        if chat_type_id is None:
             return None
         # Not linked to a chat until processed: any of the owner's uploads could be about this one
         if await conn.fetchval(
@@ -651,12 +673,15 @@ class ChatArchive:
             WHERE chat_id = $1
                OR id IN (SELECT upload_id FROM general.chat_upload_chats WHERE chat_id = $1)
                OR (user_id = $2 AND processed_at IS NULL AND claimed_at IS NULL AND (error_count >= $3 OR superseded))
+               OR (user_id = $2 AND chat_type_id = $4 AND $4 = ANY($5::bigint[]))
             ORDER BY id
             FOR UPDATE
             """,
             chat_id,
             created_by,
             env.MAX_INGESTION_RETRIES,
+            chat_type_id,
+            [CHAT_TYPE_IDS[source] for source in MULTI_CHAT_SOURCES],
         )
         return cls(
             chat_id,
