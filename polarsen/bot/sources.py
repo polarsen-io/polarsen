@@ -13,7 +13,6 @@ TELEGRAM_MAX_DOWNLOAD_BYTES = 20 * 1024 * 1024
 
 # Matched in place, so the file is not copied to skip its BOM and leading blanks
 _LEADING_RE = re.compile(rb"(?:\xef\xbb\xbf)?\s*")
-_NOT_TELEGRAM = "This JSON file is not a Telegram chat export (result.json)"
 
 
 @dataclass(frozen=True, slots=True)
@@ -28,12 +27,10 @@ def detect_source(data: bytes, filename: str) -> DetectedSource:
     """Tell a Telegram JSON export from a WhatsApp .txt or .zip export, or raise ArchiveError."""
     leading = _LEADING_RE.match(data)
     if data.startswith(b"{", leading.end() if leading else 0):
-        if b'"messages"' not in data:
-            raise ArchiveError(_NOT_TELEGRAM)
         try:
             TelegramSource().list_chats(data, filename)
         except ArchiveError as exc:
-            raise ArchiveError(_NOT_TELEGRAM) from exc
+            raise ArchiveError("This JSON file is not a Telegram chat export (result.json)") from exc
         return DetectedSource("telegram", "application/json")
     # Raises ArchiveError when the file is not a WhatsApp export
     WhatsAppSource().list_chats(data, filename)

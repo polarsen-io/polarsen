@@ -511,7 +511,7 @@ def _zip_bytes(members: dict[str, bytes]) -> bytes:
 
 
 _WHATSAPP_TXT = "12/01/2024, 10:00 - Ann: hello\n13/01/2024, 9:05\u202fPM - Bob: hi\n".encode()
-_TELEGRAM_JSON = b'{"name": "Trip", "type": "private_group", "id": 1, "messages": []}'
+_TELEGRAM_JSON = b'{"name": "Trip", "type": "private_group", "id": 1, "messages": [{}]}'
 _GET_FILE_OK = _FakeResponse(200, msgspec.json.encode({"ok": True, "result": {"file_id": "f", "file_path": "d/f"}}))
 _TOO_BIG = _FakeResponse(
     400, msgspec.json.encode({"ok": False, "error_code": 400, "description": "Bad Request: file is too big"})
@@ -570,7 +570,13 @@ _TOO_BIG = _FakeResponse(
             "data.json", b'{"users": []}', 13, _GET_FILE_OK, None, "neither a Telegram export", id="other-json"
         ),
         pytest.param(
-            "result.json", b'{"messages": []}', 16, _GET_FILE_OK, None, "neither a Telegram export", id="no-chat-header"
+            "result.json",
+            b'{"id": 1, "name": "T", "type": "private_supergroup", "messages": []}',
+            68,
+            _GET_FILE_OK,
+            None,
+            "neither a Telegram export",
+            id="telegram-json-without-message",
         ),
         pytest.param(
             "notes.txt", b"shopping list\n", 14, _GET_FILE_OK, None, "neither a Telegram export", id="other-text"

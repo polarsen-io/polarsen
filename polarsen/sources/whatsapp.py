@@ -28,6 +28,8 @@ MAX_LINES = 5_000_000
 _MAX_NAME_CHARS = 255
 # Lines sharing an unknown time marker before they are a time format and not quoted text
 _MIN_UNKNOWN_HEADERS = 3
+# A time format has a handful of markers: more are not worth remembering
+_MAX_UNKNOWN_MARKERS = 1_000
 
 _ZIP_MAGIC = b"PK\x03\x04"
 _ZIP_ENTRY_MAGIC = b"PK\x01\x02"
@@ -479,6 +481,10 @@ def _split_sender(rest: str) -> tuple[str, str] | None:
     return sender, first_line[index + 2 :] + newline + more
 
 
+def _has_odd_quotes(text: str) -> bool:
+    return sum(c in _QUOTES for c in text) % 2 == 1
+
+
 def _merge_colon_names(entries: list[_Entry]) -> list[_Entry]:
     """Rebuild sender names holding ": ": every message of such a sender starts with the same prefix."""
     prefixes: dict[str, str | None] = {}
@@ -544,8 +550,9 @@ def _parse_messages(text: str) -> list[ArchiveMessage]:
         head = _parse_header(line)
         if isinstance(head, _UnknownHead):
             has_unknown = True
-            if _split_sender(head.rest) is not None:
-                unknown[(head.bracket, head.year_first), head.marker] += 1
+            key = (head.bracket, head.year_first), head.marker
+            if (key in unknown or len(unknown) < _MAX_UNKNOWN_MARKERS) and _split_sender(head.rest) is not None:
+                unknown[key] += 1
         elif head is not None:
             # One export has one layout: a header in another layout is quoted text
             style = style or (head.bracket, head.year_first)
@@ -594,9 +601,11 @@ def _parse_messages(text: str) -> list[ArchiveMessage]:
             tail = None
     _add_entry(entries, message, system_mark)
 
-    # A system line holding ": " cuts a quoted name in two, leaving a one-off sender with an odd quote
+    # A system line holding ": " cuts a quoted name in two: a one-off sender with an odd quote, and so its text
     senders = Counter(entry.sender for entry in entries)
-    entries = [e for e in entries if senders[e.sender] > 1 or sum(c in _QUOTES for c in e.sender) % 2 == 0]
+    entries = [
+        e for e in entries if senders[e.sender] > 1 or not (_has_odd_quotes(e.sender) and _has_odd_quotes(e.text))
+    ]
     entries = _merge_colon_names(entries)
 
     seen: Counter[tuple[dt.datetime, str]] = Counter()
@@ -676,14 +685,13 @@ def _pick_transcript(texts: list[zipfile.ZipInfo], filename: str) -> zipfile.Zip
     if same := [i for i in texts if _stem(i.filename) == outer]:
         return _shallowest(same)
     recognised = [i for i in texts if _recognised_name(_stem(i.filename)) is not None]
-    if len(recognised) == 1:
-        return recognised[0]
-    if not recognised:
-        if ios := [i for i in texts if i.filename.rsplit("/", 1)[-1].casefold() == "_chat.txt"]:
-            return _shallowest(ios)
-        if len(texts) == 1:
-            return texts[0]
-    raise ArchiveError(_SEVERAL_TEXTS)
+    ios = [i for i in texts if i.filename.rsplit("/", 1)[-1].casefold() == "_chat.txt"]
+    if ios and not recognised:
+        return _shallowest(ios)
+    candidates = recognised + ios or texts
+    if len(candidates) > 1:
+        raise ArchiveError(_SEVERAL_TEXTS)
+    return candidates[0]
 
 
 def _read_zip(data: bytes, filename: str) -> tuple[bytes, str]:

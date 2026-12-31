@@ -201,6 +201,11 @@ _AGENDA = "12/05/24, 14:00 meeting - Room B: laptop"
             id="one-off-sender-with-quoted-nickname",
         ),
         pytest.param(
+            [_HI, "12/01/2024, 10:01 - Sam 6'2\": yo"],
+            [("Ann", "hi"), ("Sam 6'2\"", "yo")],
+            id="one-off-sender-with-one-quote",
+        ),
+        pytest.param(
             [_HI, '12/01/2024, 10:01 - Ann changed the subject to "Trip: 2024"'],
             [("Ann", "hi")],
             id="subject-change-dropped",
@@ -275,6 +280,12 @@ _ROME = "WhatsApp Chat with Rome.txt"
             "WhatsApp Chat with Rome.zip",
             nullcontext(),
             id="outer-name-decides",
+        ),
+        pytest.param(
+            {"_chat.txt": _CHAT, "WhatsApp Chat with Work.txt": _OTHER},
+            "WhatsApp Chat - Rome.zip",
+            pytest.raises(ArchiveError, match="several text files"),
+            id="attached-transcript-of-another-chat",
         ),
         pytest.param({"old/_chat.txt": _OTHER, "_chat.txt": _CHAT}, "Trip.zip", nullcontext(), id="shallowest"),
         pytest.param(

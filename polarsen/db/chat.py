@@ -335,7 +335,7 @@ class DBChatMessage(TableID):
 
     @staticmethod
     async def is_other_chat(conn: asyncpg.Connection, messages: Iterable[ArchiveMessage], *, chat_id: int) -> bool:
-        """Return whether the chat holds messages, and most of those sent in the same period are not in messages."""
+        """Return whether the chat holds messages but shares too few with messages, over the period they cover."""
         codes: list[str] = []
         first = last = None
         for message in messages:
@@ -344,11 +344,13 @@ class DBChatMessage(TableID):
             last = message.sent_at if last is None else max(last, message.sent_at)
         if not codes:
             return False
-        # One message in common is not enough: two chats can hold the same short text in the same minute
+        # Two chats can hold the same short text in the same minute: ask for most of them, and two when there are two
         return await conn.fetchval(
             """
-            SELECT EXISTS (SELECT 1 FROM general.chat_messages WHERE chat_id = $1)
-               AND 2 * count(new.code) <= count(*)
+            WITH stored AS (SELECT count(*) AS nb FROM general.chat_messages WHERE chat_id = $1)
+            SELECT (SELECT nb FROM stored) > 0
+               AND (2 * count(new.code) <= count(*)
+                    OR count(new.code) < LEAST(2, (SELECT nb FROM stored), cardinality($2::text[])))
             FROM general.chat_messages cm
             LEFT JOIN (SELECT DISTINCT unnest($2::text[]) AS code) new ON new.code = cm.internal_code
             WHERE cm.chat_id = $1
@@ -673,7 +675,7 @@ class ChatArchive:
             WHERE chat_id = $1
                OR id IN (SELECT upload_id FROM general.chat_upload_chats WHERE chat_id = $1)
                OR (user_id = $2 AND processed_at IS NULL AND claimed_at IS NULL AND (error_count >= $3 OR superseded))
-               OR (user_id = $2 AND chat_type_id = $4 AND $4 = ANY($5::bigint[]))
+               OR (user_id = $2 AND processed_at IS NOT NULL AND chat_type_id = $4 AND $4 = ANY($5::bigint[]))
             ORDER BY id
             FOR UPDATE
             """,
