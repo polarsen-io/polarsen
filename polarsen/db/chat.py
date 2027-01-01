@@ -353,31 +353,35 @@ class DBChatMessage(TableID):
 
     @staticmethod
     async def is_other_chat(conn: asyncpg.Connection, messages: Iterable[ArchiveMessage], *, chat_id: int) -> bool:
-        """Return whether the chat holds messages but shares too few with messages, over the period they cover."""
-        codes: list[str] = []
-        first = last = None
-        for message in messages:
-            codes.append(_strip_nul(message.code))
-            first = message.sent_at if first is None else min(first, message.sent_at)
-            last = message.sent_at if last is None else max(last, message.sent_at)
-        if not codes:
+        """Return whether the chat holds messages but shares too few with messages, over the period both cover."""
+        dates = {_strip_nul(message.code): message.sent_at for message in messages}
+        if not dates:
             return False
         # Two chats can hold the same short text in the same minute: ask for most of them, and two when there are two
         return await conn.fetchval(
             """
-            WITH stored AS (SELECT count(*) AS nb FROM general.chat_messages WHERE chat_id = $1)
-            SELECT (SELECT nb FROM stored) > 0
-               AND (2 * count(new.code) <= count(*)
-                    OR count(new.code) < LEAST(2, (SELECT nb FROM stored), cardinality($2::text[])))
-            FROM general.chat_messages cm
-            LEFT JOIN (SELECT DISTINCT unnest($2::text[]) AS code) new ON new.code = cm.internal_code
-            WHERE cm.chat_id = $1
-              AND (new.code IS NOT NULL OR cm.sent_at BETWEEN $3 AND $4)
+            WITH new AS (SELECT * FROM unnest($2::text[], $3::timestamptz[]) AS n(code, sent_at)),
+                 stored AS (SELECT internal_code AS code, sent_at FROM general.chat_messages WHERE chat_id = $1),
+                 compared AS (
+                     SELECT count(stored.code)                                                   AS nb_stored,
+                            count(new.code)                                                      AS nb_new,
+                            count(*) FILTER (WHERE new.code = stored.code)                       AS nb_shared,
+                            count(*) FILTER (WHERE new.code IS NULL
+                                AND stored.sent_at BETWEEN new_period.first AND new_period.last) AS nb_gone,
+                            -- Dates read in another order can move the stored messages out of the new period
+                            count(*) FILTER (WHERE stored.code IS NULL
+                                AND new.sent_at BETWEEN old_period.first AND old_period.last)    AS nb_added
+                     FROM stored
+                              FULL JOIN new ON new.code = stored.code
+                              CROSS JOIN (SELECT min(sent_at) AS first, max(sent_at) AS last FROM new) new_period
+                              CROSS JOIN (SELECT min(sent_at) AS first, max(sent_at) AS last FROM stored) old_period)
+            SELECT nb_stored > 0
+               AND (nb_shared <= GREATEST(nb_gone, nb_added) OR nb_shared < LEAST(2, nb_stored, nb_new))
+            FROM compared
             """,
             chat_id,
-            codes,
-            first,
-            last,
+            list(dates),
+            list(dates.values()),
         )
 
     @staticmethod

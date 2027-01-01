@@ -730,6 +730,8 @@ def test_process_uploads_cleans_messages_and_refuses_another_chat_with_the_same_
         # Another family with a short message in common, then with half of them
         [["m4", "ok"], ["x5", "another chat"]],
         [["m1", "hello"], ["x2", "another chat"], ["x3", "that is also named Family"], ["m4", "ok"]],
+        # Holds all that is stored of its two days, and as many unknown messages
+        [["m1", "hello"], ["x1", "unknown"], ["m2", "y"], ["x2", "unknown"]],
     ]
     uploads = []
     for idx, export in enumerate(exports):
