@@ -217,14 +217,21 @@ def test_segmentation_listener(
     assert [c["meta"]["status"] if c["meta"] else None for c in chats] == expected_statuses
 
 
-def test_idle_listener_holds_no_transaction(loop, engine):
+@pytest.mark.parametrize(
+    "worker, params",
+    [
+        pytest.param("process_chat_groups_worker", {"params": {}}, id="sorting"),
+        pytest.param("process_embeddings_worker", {}, id="embeddings"),
+    ],
+)
+def test_idle_listener_holds_no_transaction(loop, engine, worker, params):
     """An open one keeps chats locked and blocks migrations."""
-    from polarsen.cli.listener import process_chat_groups_worker
+    from polarsen.cli import listener
     from polarsen.pg import get_conn, get_pool
 
     async def _run() -> int:
         async with get_pool(PG_URL) as pool, get_conn(PG_URL) as other, asyncio.TaskGroup() as tasks:
-            tasks.create_task(process_chat_groups_worker(pool, params={}, sleep_no_data=1, run_forever=False))
+            tasks.create_task(getattr(listener, worker)(pool, sleep_no_data=1, run_forever=False, **params))
             await asyncio.sleep(0.5)
             return await other.fetchval(
                 "SELECT count(*) FROM pg_stat_activity "
