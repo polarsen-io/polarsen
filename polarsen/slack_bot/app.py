@@ -40,7 +40,10 @@ _MAX_BACKOFF = 60.0
 _TRUNCATED = "\n_(answer cut short)_"
 # AI provider, Polarsen and Slack credentials; the lookbehind spares words such as "task-management"
 _SECRET_RE = re.compile(
-    r"(?:(?<![A-Za-z0-9])sk-|sk-proj-|sk-ant-|xai-|gsk_|AIza|pls_)[\w-]{16,}|(?:xox[a-z]|xapp)-[\w-]{10,}", re.ASCII
+    r"(?:(?<![A-Za-z0-9])sk-|xai-|gsk_|AIza|pls_)[\w-]{16,}|(?:xox[a-z]|xapp)-[\w-]{10,}"
+    # After a letter, as in "task-", only what is as long as a real key
+    r"|sk-(?:[A-Za-z0-9]{40,}|(?:proj|ant)-[\w-]{40,})",
+    re.ASCII,
 )
 _KEYS_HINT = "Add it from your terminal with `polarsen keys set <provider>`. Never paste an API key in Slack."
 
