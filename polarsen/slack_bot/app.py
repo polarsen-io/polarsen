@@ -42,7 +42,7 @@ _TRUNCATED = "\n_(answer cut short)_"
 _SECRET_RE = re.compile(
     r"(?:(?<![A-Za-z0-9])sk-|xai-|gsk_|AIza|pls_)[\w-]{16,}|(?:xox[a-z]|xapp)-[\w-]{10,}"
     # After a letter, as in "task-", only what is as long as a real key
-    r"|sk-(?:[A-Za-z0-9]{40,}|(?:proj|ant)-[\w-]{40,})",
+    r"|sk-(?:[A-Za-z0-9]{40,}|(?:proj|svcacct|ant)-[\w-]{40,})",
     re.ASCII,
 )
 _KEYS_HINT = "Add it from your terminal with `polarsen keys set <provider>`. Never paste an API key in Slack."

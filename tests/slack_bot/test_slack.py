@@ -237,6 +237,7 @@ def test_dm_is_answered_in_its_thread(loop, event, thread_ts):
         pytest.param(f"Bearerpls_{'a1B2' * 8}", True, id="polarsen-token-glued-to-a-word"),
         pytest.param(f"Bearersk-{'a1B2' * 12}", True, id="old-openai-key-glued-to-a-word"),
         pytest.param(f"Bearersk-proj-{'a1B2' * 12}", True, id="openai-key-glued-to-a-word"),
+        pytest.param(f"Bearersk-svcacct-{'a1B2' * 12}", True, id="openai-service-key-glued-to-a-word"),
         pytest.param(f"Bearersk-ant-{'a1B2' * 12}", True, id="anthropic-key-glued-to-a-word"),
         pytest.param("summarize task-proj-migration-checklist", False, id="hyphenated-task-of-a-project"),
         pytest.param("who does the task-management-of-the-team?", False, id="hyphenated-task"),
