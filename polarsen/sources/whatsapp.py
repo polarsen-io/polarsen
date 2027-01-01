@@ -550,8 +550,9 @@ def _parse_messages(text: str) -> list[ArchiveMessage]:
         head = _parse_header(line)
         if isinstance(head, _UnknownHead):
             has_unknown = True
-            if _split_sender(head.rest) is not None:
-                unknown[(head.bracket, head.year_first), head.marker] += 1
+            layout = (head.bracket, head.year_first)
+            if style in (None, layout) and _split_sender(head.rest) is not None:
+                unknown[layout, head.marker] += 1
                 if len(unknown) > _MAX_UNKNOWN_MARKERS:
                     raise ArchiveError("Unrecognised time format in this WhatsApp export")
         elif head is not None:
