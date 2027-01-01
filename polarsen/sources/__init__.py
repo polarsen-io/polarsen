@@ -4,6 +4,7 @@ from typing import Literal
 from .base import ArchiveError, ChatRef, ChatSource
 from .slack import SlackSource
 from .telegram import TelegramSource
+from .whatsapp import WhatsAppSource
 
 __all__ = (
     "ALL_CHATS",
@@ -24,6 +25,7 @@ CHAT_TYPE_IDS: dict[str, int] = {"telegram": 0, "slack": 1, "whatsapp": 2}
 SOURCES: dict[str, ChatSource] = {
     "telegram": TelegramSource(),
     "slack": SlackSource(),
+    "whatsapp": WhatsAppSource(),
 }
 
 # Sources whose export can hold several conversations, so the uploader picks which ones to import

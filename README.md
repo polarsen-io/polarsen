@@ -45,6 +45,31 @@ To start the services, simply run the following command:
 This will start the API, the Telegram bot, the PostgresSQL database, and the S3 (minio) service.
 
 
+### Import a WhatsApp chat
+
+Export the chat on your phone, then send the file to Polarsen. Choose **Without media**: Polarsen only reads the text, and the file stays small.
+
+- **Android:** open the chat, tap **More options** > **More** > **Export chat**, then **Without media**.
+- **iPhone:** open the chat, tap the contact or group name > **Export chat**, then **Without media**.
+
+Then, either:
+
+- **Telegram bot:** pick Telegram in the share sheet and send the file to your Polarsen bot. A file saved on your phone or computer works too. Telegram lets bots download at most 20 MB.
+- **CLI:** for larger files, `polarsen upload "WhatsApp Chat - Family.zip" --chat-type whatsapp`.
+
+Keep the file name WhatsApp gives the export: the chat is named after it, and exporting the same chat again later only adds the new messages.
+
+Limits:
+
+- The chat text is at most 64 MiB and 500,000 messages. The whole upload, ZIP included, is at most `CHAT_UPLOAD_MAX_BYTES` (256 MiB by default).
+- Text only: media, deleted messages and system lines are skipped, and a caption is kept. Exports do not say which message a reply answers.
+- Times are the local time of the phone that made the export, stored as written, without a time zone.
+- A day above 12 decides the day/month order of the file. Otherwise the order that keeps messages chronological is used, then the one covering the shorter period, else day first. A later export that shows this was wrong is refused: delete the chat first, then import it again.
+- WhatsApp leaves the oldest messages out of very long chats, and does not document the limit.
+- An export named like a chat you already imported, but sharing too few messages with it, is refused. Rename the file to import it as a separate chat.
+- A contact renamed in your phone is imported as a new sender.
+- WhatsApp does not document the format. Phones set to English, French, German, Spanish, Italian, Portuguese and Dutch are covered best; an unknown time format is refused, not guessed.
+
 ### Connect an AI client (MCP)
 
 The API serves a [Model Context Protocol](https://modelcontextprotocol.io) endpoint at `http://localhost:5050/mcp`. Claude Code, Codex and other MCP clients use it to read, search and question your chats.

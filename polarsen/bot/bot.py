@@ -9,13 +9,16 @@ from niquests import AsyncSession
 
 from polarsen.env import MINI_APP_USERS
 from polarsen.logs import logs
+from polarsen.sources.base import ArchiveError
 from .data import (
     ChatBusyError,
     DuplicateUploadError,
+    FileTooBigError,
     MissingApiKeyError,
     User,
     UserState,
     ask_question,
+    fetch_telegram_file,
     give_feedback,
     upload_chat,
 )
@@ -23,6 +26,7 @@ from .env import API_URI, MINI_APP_URL, api_headers
 from .html import escape_html, sanitize_html, split_html, tg_len
 from .intl import TranslateFn, i18n
 from .models import Chat, ChatUpload, SourcedEmbeddingResult
+from .sources import TELEGRAM_MAX_DOWNLOAD_BYTES, detect_source
 from .telegram import (
     ReplyMarkup,
     TelegramBadRequest,
@@ -38,13 +42,10 @@ from .utils import HandlerFn, handle_errors
 _COMMAND_RE = re.compile(r"^/([A-Za-z0-9_]{1,32})(?:@([A-Za-z0-9_]+))?(?:\s|$)")
 _VALID_FEEDBACKS = frozenset({"ok", "ko", "do_not_know"})
 _MENU_BUTTONS = ("list_chats_btn", "select_chats_btn", "ask_question_btn", "select_ai_btn")
-_JSON_MIME_TYPE = "application/json"
 # Telegram rejects longer messages; the margin leaves room for the truncation notice
 _MESSAGE_LIMIT = 4096
 _CONTEXT_PART_LIMIT = _MESSAGE_LIMIT - 100
 _MAX_PARTS_PER_RESULT = 3
-# Telegram does not let bots download larger files
-_MAX_UPLOAD_BYTES = 20 * 1024 * 1024
 _FAILED_UPLOAD_SHOWN = dt.timedelta(days=7)
 _CONFIRM_SUFFIX = "-yes"
 
@@ -179,7 +180,7 @@ async def handle_message(client: TelegramClient, update: TgUpdate) -> None:
 
 @handle_errors
 async def handle_file_upload(client: TelegramClient, update: TgUpdate) -> None:
-    """Handle chat export uploads, whether or not /add_chat was used first."""
+    """Handle Telegram JSON and WhatsApp .txt or .zip exports, whether or not /add_chat was used first."""
     if not update.effective_user or not update.message:
         return
 
@@ -190,11 +191,7 @@ async def handle_file_upload(client: TelegramClient, update: TgUpdate) -> None:
     user = await User.load_user(update.effective_user)
     if user.id is None:
         raise ValueError("User ID is not set. Please load the user from the database.")
-    file_name = document.file_name or ""
-    if document.mime_type != _JSON_MIME_TYPE and not file_name.lower().endswith(".json"):
-        await client.reply(message, user.t("upload_not_json"))
-        return
-    if document.file_size is not None and document.file_size > _MAX_UPLOAD_BYTES:
+    if document.file_size is not None and document.file_size > TELEGRAM_MAX_DOWNLOAD_BYTES:
         await client.reply(message, user.t("upload_too_big"))
         return
     logs.info(f"User {user.id} is uploading a chat")
@@ -203,6 +200,9 @@ async def handle_file_upload(client: TelegramClient, update: TgUpdate) -> None:
         file = await client.get_file(document.file_id)
     except TelegramBadRequest as e:
         logs.debug(f"Failed to get an uploaded file: {e}")
+        if "too big" in e.message.lower():
+            await client.reply(message, user.t("upload_too_big"))
+            return
         await client.reply(
             message,
             f"{user.t('upload_chat_error')} {user.t('error_detail').format(detail=e.message)}",
@@ -211,9 +211,19 @@ async def handle_file_upload(client: TelegramClient, update: TgUpdate) -> None:
     if not file.file_path:
         await client.reply(message, user.t("upload_chat_error"))
         return
-    url = client.file_url(file.file_path)
+    filename = document.file_name or "export"
     try:
-        await upload_chat(url, filename=file_name or "result.json", mime_type=_JSON_MIME_TYPE, user_id=user.id)
+        content = await fetch_telegram_file(client.file_url(file.file_path), TELEGRAM_MAX_DOWNLOAD_BYTES)
+        source = detect_source(content, filename)
+        await upload_chat(
+            content, filename=filename, mime_type=source.mime_type, chat_type=source.chat_type, user_id=user.id
+        )
+    except FileTooBigError:
+        await client.reply(message, user.t("upload_too_big"))
+        return
+    except ArchiveError as e:
+        await client.reply(message, f"{user.t('upload_unsupported')}\n{user.t('error_detail').format(detail=e)}")
+        return
     except DuplicateUploadError:
         await client.reply(message, user.t("upload_duplicate"))
         return

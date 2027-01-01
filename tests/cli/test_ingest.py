@@ -10,8 +10,7 @@ import pytest
 from minio import Minio
 from tracktolib.pg_sync import fetch_all, insert_many
 
-from polarsen import env, sources
-from polarsen.sources.base import ArchiveMessage, ChatExport, ChatRef
+from polarsen import env
 from polarsen.db.chat import check_access_to_chat
 from tests.conftest import PG_URL
 from tests.data.db import (
@@ -689,29 +688,6 @@ def test_process_uploads_slack_reimport_and_owner_isolation(engine, minio_client
     }
 
 
-class _NamedChatSource:
-    """Fake reader of a source whose chat code comes from the chat name, like a WhatsApp export."""
-
-    def list_chats(self, data: bytes, filename: str) -> list[ChatRef]:
-        return [ChatRef(code="family", name="Family", stable_code=False)]
-
-    def load(self, data: bytes, filename: str, *, codes=None):
-        yield ChatExport(
-            ref=ChatRef(code="family", name="Fam\x00ily", stable_code=False),
-            messages=[
-                ArchiveMessage(
-                    code=code,
-                    # One message a day, dated by the digit of its code
-                    sent_at=dt.datetime(2024, 1, int(code[1:]), tzinfo=dt.UTC),
-                    sender_code="mum",
-                    sender_name="Mu\x00m",
-                    text=text,
-                )
-                for code, text in json.loads(data)
-            ],
-        )
-
-
 def test_process_uploads_cleans_messages_and_refuses_another_chat_with_the_same_name(
     engine, minio_client: Minio, upload_bucket, loop, aengine, monkeypatch
 ):
@@ -720,23 +696,25 @@ def test_process_uploads_cleans_messages_and_refuses_another_chat_with_the_same_
     from polarsen.cli.ingest import process_uploads
     from polarsen.s3_utils import get_s3_client
 
-    monkeypatch.setitem(sources.SOURCES, "whatsapp", _NamedChatSource())
     monkeypatch.setattr("polarsen.cli.ingest.env.MAX_INGESTION_RETRIES", 5)
     whatsapp_id = load_chat_types(engine, as_dict=True)["whatsapp"]["id"]
     owner = gen_user()
+    first = f"25/01/2024, 10:00 - Mu\x00m: hel\x00lo\n25/01/2024, 10:01 - Mu\x00m: {'y' * 50_000}\n"
     exports = [
-        [["m1", "hel\x00lo"], ["m2", "y" * 50_000]],
-        [["m1", "hello"], ["m2", "y" * 50_000], ["m3", "newer export of the same chat"], ["m4", "ok"]],
+        first,
+        f"{first}26/01/2024, 10:00 - Mu\x00m: newer export of the same chat\n26/01/2024, 10:01 - Mu\x00m: ok\n",
         # Another family with a short message in common, then with half of them
-        [["m4", "ok"], ["x5", "another chat"]],
-        [["m1", "hello"], ["x2", "another chat"], ["x3", "that is also named Family"], ["m4", "ok"]],
+        "26/01/2024, 10:01 - Mu\x00m: ok\n26/01/2024, 10:02 - Ann: another chat\n",
+        "25/01/2024, 10:00 - Mu\x00m: hel\x00lo\n25/01/2024, 10:05 - Ann: another chat\n"
+        "26/01/2024, 09:00 - Ann: also named Family\n26/01/2024, 10:01 - Mu\x00m: ok\n",
     ]
     uploads = []
     for idx, export in enumerate(exports):
         upload = gen_chat_upload(user_id=owner["id"], chat_type_id=whatsapp_id)
         upload["created_at"] = dt.datetime(2024, 1, 1, 10, 0, idx)
+        upload["filename"] = "WhatsApp Chat with Family.txt"
         uploads.append(upload)
-        _put_bytes(minio_client, upload_bucket, upload["file_path"], json.dumps(export).encode())
+        _put_bytes(minio_client, upload_bucket, upload["file_path"], export.encode())
     with engine.cursor() as cur:
         insert_many(cur, "general.users", [owner])
         insert_many(cur, "general.chat_uploads", uploads)
@@ -753,11 +731,8 @@ def test_process_uploads_cleans_messages_and_refuses_another_chat_with_the_same_
     chats = fetch_all(engine, "SELECT name FROM general.chats")
     assert [c["name"] for c in chats] == ["Family"]
     assert [u["username"] for u in fetch_all(engine, "SELECT username FROM general.chat_users")] == ["Mum"]
-    messages = {
-        m["internal_code"]: m["message"]
-        for m in fetch_all(engine, "SELECT internal_code, message FROM general.chat_messages")
-    }
-    assert messages == {"m1": "hello", "m2": "y" * 40_000, "m3": "newer export of the same chat", "m4": "ok"}
+    messages = fetch_all(engine, "SELECT message FROM general.chat_messages ORDER BY sent_at")
+    assert [m["message"] for m in messages] == ["hello", "y" * 40_000, "newer export of the same chat", "ok"]
 
     rows = fetch_all(engine, "SELECT id, processed_at, error_count, error_message FROM general.chat_uploads")
     by_id = {r["id"]: r for r in rows}

@@ -15,7 +15,16 @@ from .env import API_URI, api_headers
 from .intl import i18n
 from .telegram import TgUser, redact_telegram_token
 
-__all__ = ("MissingApiKeyError", "User", "UserState", "ask_question", "give_feedback", "upload_chat")
+__all__ = (
+    "FileTooBigError",
+    "MissingApiKeyError",
+    "User",
+    "UserState",
+    "ask_question",
+    "fetch_telegram_file",
+    "give_feedback",
+    "upload_chat",
+)
 
 
 class MissingApiKeyError(Exception):
@@ -28,6 +37,10 @@ class DuplicateUploadError(Exception):
 
 class ChatBusyError(Exception):
     """Raised when a chat cannot be deleted yet, as an upload is being processed."""
+
+
+class FileTooBigError(Exception):
+    """Raised when a Telegram file is larger than what the bot may download."""
 
 
 class UserState(Enum):
@@ -291,23 +304,29 @@ async def download_telegram_file(
     return chunk_generator(), parsed_content_length
 
 
-async def upload_chat(url: str, user_id: int, filename: str, mime_type: str) -> models.ChatUpload:
-    """
-    Upload a chat file to the server.
-    """
+async def fetch_telegram_file(url: str, max_bytes: int) -> bytes:
+    """Download a Telegram file into memory, refusing anything over max_bytes."""
+    content = bytearray()
+    async with AsyncSession() as session:
+        chunks, _ = await download_telegram_file(session, url, chunk_size=64 * 1024)
+        async for chunk in chunks:
+            content += chunk
+            if len(content) > max_bytes:
+                raise FileTooBigError(f"Telegram file exceeds {max_bytes} bytes")
+    return bytes(content)
+
+
+async def upload_chat(content: bytes, user_id: int, filename: str, mime_type: str, chat_type: str) -> models.ChatUpload:
+    """Upload a chat export to the server for ingestion."""
     params = {
         "user_id": str(user_id),
         "filename": filename,
         "mime_type": mime_type,
-        "chat_type": "telegram",
+        "chat_type": chat_type,
     }
+    headers = api_headers({"X-Content-Length": str(len(content))})
     async with AsyncSession() as session:
-        data, total_content_length = await download_telegram_file(session, url)
-        headers = api_headers(
-            {"X-Content-Length": str(total_content_length)} if total_content_length is not None else None
-        )
-
-        resp = await session.post(f"{API_URI}/chats/upload", data=data, headers=headers, params=params)
+        resp = await session.post(f"{API_URI}/chats/upload", data=content, headers=headers, params=params)
 
     if resp.status_code == HTTPStatus.CONFLICT:
         raise DuplicateUploadError

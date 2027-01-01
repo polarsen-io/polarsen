@@ -185,10 +185,19 @@ def test_upload_to_sources(api_url, engine, monkeypatch, lang_code: str, lang: s
     monkeypatch.setattr(bot, "API_URI", api_url)
     monkeypatch.setattr(data, "_USERS", {})
 
-    exports = iter(("first", "first", "second"))
+    message = {
+        "id": 1,
+        "type": "message",
+        "date": "2024-01-01T10:00:00",
+        "from_id": "user1",
+        "from": "Ada",
+        "text": "hi",
+    }
+    group = {"id": 1, "type": "private_group", "messages": [message]}
+    exports = iter(({"users": []}, *({**group, "name": name} for name in ("first", "first", "second"))))
 
-    async def _download(_session, _url) -> tuple[AsyncIterator[bytes], int]:
-        content = json.dumps({"name": next(exports)}).encode()
+    async def _download(_session, _url, **_kwargs) -> tuple[AsyncIterator[bytes], int]:
+        content = json.dumps(next(exports)).encode()
 
         async def _chunks():
             yield content
@@ -243,7 +252,7 @@ def test_upload_to_sources(api_url, engine, monkeypatch, lang_code: str, lang: s
         assert await _send("/add_chat") == t("upload_chat")
         assert await _send("/add_chat", chat_id=-100) == t("private_only")
         wrong_file = TgDocument(file_id="doc", file_name="messages.html", mime_type="text/html")
-        assert await _send(document=wrong_file) == t("upload_not_json")
+        assert (await _send(document=wrong_file)).startswith(t("upload_unsupported"))
         too_big = TgDocument(file_id="doc", file_name="result.json", file_size=20 * 1024 * 1024 + 1)
         assert await _send(document=too_big) == t("upload_too_big")
         if has_key:
