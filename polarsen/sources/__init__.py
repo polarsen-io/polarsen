@@ -67,22 +67,23 @@ def choose_chats(refs: Sequence[ChatRef], choices: Sequence[str] | None) -> list
         return sorted(ref.code for ref in refs)
 
     codes_in_export = {ref.code for ref in refs}
-    by_code = {ref.code.casefold(): ref.code for ref in refs}
+    by_code: dict[str, list[str]] = {}
     by_name: dict[str, list[str]] = {}
     for ref in refs:
+        by_code.setdefault(ref.code.casefold(), []).append(ref.code)
         by_name.setdefault(_normalise(ref.name), []).append(ref.code)
 
     codes: set[str] = set()
     for choice in wanted:
         key = _normalise(choice)
         # The exact code first: a folder can be named like the id of another conversation
-        code = choice if choice in codes_in_export else by_code.get(choice.casefold()) or by_code.get(key)
-        if code is None:
-            named = by_name.get(key, [])
-            if len(named) > 1:
-                raise ChatChoiceError(f"Several conversations are named {choice[:100]!r}: use their code", refs)
-            if not named:
-                raise ChatChoiceError(f"No conversation named {choice[:100]!r} in the export", refs)
-            code = named[0]
-        codes.add(code)
+        if choice in codes_in_export:
+            codes.add(choice)
+            continue
+        found = by_code.get(choice.casefold()) or by_code.get(key) or by_name.get(key)
+        if not found:
+            raise ChatChoiceError(f"No conversation named {choice[:100]!r} in the export", refs)
+        if len(found) > 1:
+            raise ChatChoiceError(f"Several conversations match {choice[:100]!r}: use their exact code", refs)
+        codes.add(found[0])
     return sorted(codes)

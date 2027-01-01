@@ -6,6 +6,7 @@ import asyncpg
 from tracktolib.pg import insert_returning
 
 from polarsen.common.utils import AISource
+from polarsen.db.ai import Sorter
 from polarsen.db.chat import DbChat, check_access_to_chat as check_access_to_chat
 from polarsen.db.crypto import decrypt_secret, encrypt_api_keys, encrypt_secret
 from polarsen.logs import logs
@@ -155,6 +156,26 @@ class User:
             source: isinstance(mapping.get(source), str) and bool(mapping[source].strip())
             for source in cast(tuple[AISource, ...], get_args(AISource))
         }
+
+    @staticmethod
+    async def set_sorter(conn: asyncpg.Connection, user_id: int, sorter: Sorter) -> bool:
+        """Choose who sorts the user's messages, or return False while Polarsen is sorting one of their chats."""
+        async with conn.transaction():
+            # The worker shares this lock while it takes a chat
+            await conn.execute("SELECT FROM general.users WHERE id = $1 FOR NO KEY UPDATE", user_id)
+            if await conn.fetchval(
+                """
+                SELECT EXISTS (SELECT 1
+                               FROM general.chats
+                               WHERE created_by = $1
+                                 AND NOT quarantined
+                                 AND meta ->> 'status' = 'processing')
+                """,
+                user_id,
+            ):
+                return False
+            await conn.execute("UPDATE general.users SET sorter = $2 WHERE id = $1", user_id, sorter)
+        return True
 
     @staticmethod
     async def get_decrypted_api_key(conn: asyncpg.Connection, user_id: int, source: AISource) -> str | None:

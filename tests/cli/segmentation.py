@@ -1,9 +1,9 @@
+import asyncio
 import datetime as dt
 import json
 import unittest.mock
 from contextlib import nullcontext
 
-import asyncpg
 from padwan_ai import GeminiClient, GrokClient, MistralClient, OpenAIClient
 import psycopg
 import pytest
@@ -30,7 +30,7 @@ def _insert_chats(
     users = []
     for owner in owners:
         api_keys = {k: encrypt_secret(v) if v.strip() else v for k, v in owner["api_keys"].items()}
-        users.append(gen_user(api_keys=api_keys, meta=owner.get("meta")))
+        users.append(gen_user(api_keys=api_keys, meta=owner.get("meta"), sorter=owner.get("sorter", "polarsen")))
     if not users:
         return
     chats = [gen_chat(created_by=u["id"], meta=chat_meta, quarantined=quarantined) for u in users]
@@ -96,6 +96,17 @@ def _owner(selected_model: str | None = None, **api_keys: str) -> dict:
             id="error-recorded",
         ),
         pytest.param([_owner(mistral="m")], "gemini", None, False, True, None, [], [None], id="model-needs-its-source"),
+        pytest.param(
+            [{**_owner(gemini="g"), "sorter": "agent"}, GEMINI_KEY],
+            "gemini",
+            None,
+            False,
+            True,
+            None,
+            [("gemini", "1234")],
+            [None, "done"],
+            id="own-agent-skipped",
+        ),
         pytest.param(
             [_owner(gemini="g"), _owner(mistral="m"), _owner(openai="o"), _owner(grok="x")],
             None,
@@ -204,6 +215,23 @@ def test_segmentation_listener(
     assert [(c.kwargs["model_name"], c.kwargs["api_key"]) for c in mock_fn.await_args_list] == expected_calls
     chats = fetch_all(engine, "SELECT meta FROM general.chats ORDER BY id")
     assert [c["meta"]["status"] if c["meta"] else None for c in chats] == expected_statuses
+
+
+def test_idle_listener_holds_no_transaction(loop, engine):
+    """An open one keeps chats locked and blocks migrations."""
+    from polarsen.cli.listener import process_chat_groups_worker
+    from polarsen.pg import get_conn, get_pool
+
+    async def _run() -> int:
+        async with get_pool(PG_URL) as pool, get_conn(PG_URL) as other, asyncio.TaskGroup() as tasks:
+            tasks.create_task(process_chat_groups_worker(pool, params={}, sleep_no_data=1, run_forever=False))
+            await asyncio.sleep(0.5)
+            return await other.fetchval(
+                "SELECT count(*) FROM pg_stat_activity "
+                "WHERE datname = current_database() AND state = 'idle in transaction' AND query ILIKE '%general.%'"
+            )
+
+    assert loop.run_until_complete(_run()) == 0
 
 
 @pytest.mark.parametrize("source,model_name", [pytest.param(s, m, id=s) for s, m in MODELS.items()])
@@ -324,7 +352,7 @@ def test_chat_deleted_while_indexed(loop, engine, monkeypatch):
                 return json.dumps(reply), {"total": 1, "input": 1, "output": 0}
 
             monkeypatch.setattr(v2, "_fetch_segmentation", _delete_then_answer)
-            with pytest.raises(asyncpg.ForeignKeyViolationError):
+            with pytest.raises(v2.SortingConflictError, match="is gone"):
                 await v2.run_group_messages(conn, chat_id=chat["id"], user_id=user["id"], model_name=MODELS["mistral"])
 
     loop.run_until_complete(_run())

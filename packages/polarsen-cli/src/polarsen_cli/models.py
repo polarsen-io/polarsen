@@ -6,18 +6,26 @@ __all__ = (
     "AIModel",
     "AISource",
     "AskResponse",
+    "BatchDay",
+    "BatchMessage",
     "ChatDetail",
     "ChatSummary",
     "CreatedToken",
+    "Discussion",
+    "DiscussionBatch",
+    "Discussions",
     "EmbeddingResult",
     "KeysStatus",
     "Link",
     "LinkResult",
     "Message",
     "MessagesPage",
+    "PendingDay",
+    "SavedDiscussions",
     "SearchHit",
     "SearchHitMessage",
     "SearchResponse",
+    "Sorter",
     "StatusResponse",
     "TokenInfo",
     "TokenScope",
@@ -26,7 +34,8 @@ __all__ = (
 )
 
 AISource = Literal["openai", "mistral", "gemini", "grok", "self_hosted"]
-TokenScope = Literal["read", "ask", "upload", "keys", "tokens"]
+TokenScope = Literal["read", "ask", "upload", "keys", "tokens", "index"]
+Sorter = Literal["polarsen", "agent"]
 
 
 class UserInfo(msgspec.Struct, frozen=True):
@@ -36,6 +45,7 @@ class UserInfo(msgspec.Struct, frozen=True):
     token_id: int
     scopes: list[str]
     allowed_chat_ids: list[int] | None
+    sorter: str | None = None
 
 
 class AIModel(msgspec.Struct, frozen=True):
@@ -95,6 +105,48 @@ class SearchHit(msgspec.Struct, frozen=True):
 class SearchResponse(msgspec.Struct, frozen=True):
     query: str
     results: list[SearchHit]
+
+
+class BatchMessage(msgspec.Struct, frozen=True, omit_defaults=True):
+    id: int
+    time: str
+    message: str
+    user: str | None = None
+    reply_to_id: int | None = None
+
+
+class BatchDay(msgspec.Struct, frozen=True):
+    day: str
+    after_id: int
+    last_id: int
+
+
+class PendingDay(BatchDay, frozen=True):
+    messages: list[BatchMessage]
+
+
+class DiscussionBatch(msgspec.Struct, frozen=True):
+    chat_id: int
+    days: list[PendingDay]
+    remaining_messages: int
+
+
+class Discussion(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+    title: str
+    summary: str
+    ids: list[int]
+
+
+class Discussions(msgspec.Struct, frozen=True):
+    """Answer to a batch; its days may still hold their messages, which are not sent back."""
+
+    days: list[BatchDay]
+    discussions: list[Discussion]
+
+
+class SavedDiscussions(msgspec.Struct, frozen=True):
+    saved: int
+    is_sorted: bool
 
 
 class EmbeddingResult(msgspec.Struct, frozen=True):

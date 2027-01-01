@@ -16,11 +16,15 @@ from polarsen_cli.models import (
     ChatDetail,
     ChatSummary,
     CreatedToken,
+    DiscussionBatch,
+    Discussions,
     KeysStatus,
     Link,
     LinkResult,
     MessagesPage,
+    SavedDiscussions,
     SearchResponse,
+    Sorter,
     StatusResponse,
     TokenInfo,
     TokenScope,
@@ -238,6 +242,17 @@ class PolarsenClient:
             json_body={"question": question, "model": model, "limit": limit},
         )
         return self._decode(resp, AskResponse)
+
+    def set_sorter(self, sorter: Sorter) -> StatusResponse:
+        return self._decode(self._raw_request("PUT", "/v1/me/sorter", json_body={"sorter": sorter}), StatusResponse)
+
+    def next_discussions(self, chat_id: int, *, limit: int = 100) -> DiscussionBatch:
+        resp = self._raw_request("GET", f"/v1/chats/{chat_id}/discussions/next", params={"limit": limit})
+        return self._decode(resp, DiscussionBatch)
+
+    def save_discussions(self, chat_id: int, discussions: Discussions) -> SavedDiscussions:
+        resp = self._raw_request("POST", f"/v1/chats/{chat_id}/discussions", json_body=discussions)
+        return self._decode(resp, SavedDiscussions)
 
     def list_uploads(self) -> list[UploadStatus]:
         return self._decode(self._raw_request("GET", "/v1/uploads"), list[UploadStatus])

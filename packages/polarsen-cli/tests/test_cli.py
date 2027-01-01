@@ -13,6 +13,7 @@ from polarsen_cli.auth import StoredToken, clear_token, load_token, save_token
 from polarsen_cli.client import PolarsenAPIError, PolarsenClient
 from polarsen_cli.config import ENV_BASE_URL, ENV_TOKEN, resolve_base_url, token_path
 from polarsen_cli.mcp_bridge import run_stdio_bridge
+from polarsen_cli.models import Discussions
 
 
 class _FakeResponse:
@@ -226,6 +227,24 @@ def test_uploads_command_shows_failure_reason(monkeypatch, capsys):
         (8, "users.json is missing", []),
         (7, None, []),
     ]
+
+
+def test_save_discussions_sends_no_message_text():
+    """Agents may answer with the batch as received: its messages stay on the computer."""
+    day = {"day": "2026-05-02", "after_id": 0, "last_id": 118}
+    discussions = [{"title": "t", "summary": "s", "ids": [118]}]
+    answer = {
+        "chat_id": 42,
+        "days": [{**day, "messages": [{"id": 118, "time": "10:00", "message": "secret"}]}],
+        "discussions": discussions,
+    }
+    fake = _FakeSession([_FakeResponse(201, b'{"saved":1,"is_sorted":true}')])
+    client = PolarsenClient(token=StoredToken(access_token="pls_t"), base_url="https://api.example", session=fake)
+    saved = client.save_discussions(42, msgspec.convert(answer, Discussions))
+    assert saved.is_sorted
+    sent = fake.calls[0]["data"]
+    assert isinstance(sent, bytes)
+    assert msgspec.json.decode(sent) == {"days": [day], "discussions": discussions}
 
 
 def test_mcp_stdio_bridge_handles_rpc_notifications_and_errors():

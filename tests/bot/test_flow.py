@@ -185,7 +185,15 @@ def test_upload_to_sources(api_url, engine, monkeypatch, lang_code: str, lang: s
     monkeypatch.setattr(bot, "API_URI", api_url)
     monkeypatch.setattr(data, "_USERS", {})
 
-    group = {"id": 1, "type": "private_group", "messages": [{}]}
+    message = {
+        "id": 1,
+        "type": "message",
+        "date": "2024-01-01T10:00:00",
+        "from_id": "user1",
+        "from": "Ada",
+        "text": "hi",
+    }
+    group = {"id": 1, "type": "private_group", "messages": [message]}
     exports = iter(({"users": []}, *({**group, "name": name} for name in ("first", "first", "second"))))
 
     async def _download(_session, _url, **_kwargs) -> tuple[AsyncIterator[bytes], int]:
@@ -268,7 +276,11 @@ def test_upload_to_sources(api_url, engine, monkeypatch, lang_code: str, lang: s
                 assert await _send("When?") == t("no_chat_selected")
             await _press("select-model-gpt-4.1")
             assert await _send("what happened?") == t("api_key_invalid")
-            assert (await _send(document=export_file)).startswith(t("chat_uploaded"))
+            # The user's own agent needs no key
+            with engine.cursor() as cur:
+                cur.execute("UPDATE general.users SET sorter = 'agent'")
+            engine.commit()
+            assert await _send(document=export_file) == t("chat_uploaded")
             assert await _send(" sk-x ") == t("api_key_saved", source="Openai")
         chat_list = await _send(t("list_chats_btn"))
         assert chat["name"] in chat_list and t("chat_ready") in chat_list

@@ -131,10 +131,13 @@ async def _require_telegram_user(
 
 async def _get_chats(conn: asyncpg.Connection, telegram_id: int) -> list[V1TelegramChat]:
     """List the chats of a Telegram account, the one selected in the bot first."""
-    user = await conn.fetchrow("SELECT id, meta FROM general.users WHERE telegram_id = $1", f"user{telegram_id}")
+    user = await conn.fetchrow(
+        "SELECT id, meta, sorter FROM general.users WHERE telegram_id = $1", f"user{telegram_id}"
+    )
     if user is None:
         return []
-    has_ai_key = any((await User.list_api_key_sources(conn, user["id"])).values())
+    # Without a key, only the owner's agent sorts messages
+    can_index = user["sorter"] == "agent" or any((await User.list_api_key_sources(conn, user["id"])).values())
     selected_id = (user["meta"] or {}).get("selected_chat_id")
     chats = [
         V1TelegramChat(
@@ -143,8 +146,7 @@ async def _get_chats(conn: asyncpg.Connection, telegram_id: int) -> list[V1Teleg
             cutoff_date=chat["cutoff_date"],
             message_count=chat["message_count"],
             discussion_count=chat["discussion_count"],
-            # Indexing only starts once the owner has a key
-            state="needs_ai_key" if chat["state"] == "indexing" and not has_ai_key else chat["state"],
+            state="needs_ai_key" if chat["state"] == "indexing" and not can_index else chat["state"],
             is_selected=chat["id"] == selected_id,
         )
         for chat in await get_user_chats(conn, user["id"])

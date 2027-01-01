@@ -1,4 +1,4 @@
--- Prev-file: 1798577400-57c8ad5b-up.sql
+-- Prev-file: 1798821442-57c8ad5b-up.sql
 -- Author: julien@polarsen.io
 -- Description: Link external chat accounts (Slack) to users through single-use codes
 

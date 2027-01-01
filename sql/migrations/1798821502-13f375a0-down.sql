@@ -1,4 +1,4 @@
--- Prev-file: 1798577400-57c8ad5b-down.sql
+-- Prev-file: 1798821442-57c8ad5b-down.sql
 -- Author: julien@polarsen.io
 -- Description: Drop external chat account links and their link codes
 

@@ -12,6 +12,7 @@ from polarsen import env
 from polarsen.db.chat import check_access_to_chat
 from polarsen.db.tokens import AuthenticatedToken, TokenScope, UserToken
 from polarsen.logs import logs
+from polarsen.pg import SERVER_SETTINGS
 from polarsen.s3_utils import get_s3_client as _get_s3_client
 
 __all__ = (
@@ -54,7 +55,7 @@ async def connect_pg(pg_url: str, timeout: int = 15):
     """
     global PG_POOL
     previous_pool = PG_POOL
-    pool = await asyncpg.create_pool(pg_url, timeout=timeout, init=init_connection)
+    pool = await asyncpg.create_pool(pg_url, timeout=timeout, init=init_connection, server_settings=SERVER_SETTINGS)
     PG_POOL = pool
     try:
         yield pool
