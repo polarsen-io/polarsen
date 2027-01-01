@@ -315,15 +315,16 @@ async def process_embeddings_worker(
                 HEALTH_FILE.touch()
                 async with conn.transaction():
                     _groups = await _get_groups_not_embedded(conn, limit=chunk_size)
-                    if not _groups:
-                        worker_log.debug("No groups found, sleeping...")
-                        await asyncio.sleep(sleep_no_data)
-                        if not run_forever:
-                            break
-                        continue
                     _group_ids = [_group["id"] for _group in _groups]
-                    _processing_ids = set(_group_ids)
-                    await MessageGroup.set_is_processing(conn, _group_ids)
+                    if _group_ids:
+                        _processing_ids = set(_group_ids)
+                        await MessageGroup.set_is_processing(conn, _group_ids)
+                if not _groups:
+                    worker_log.debug("No groups found, sleeping...")
+                    await asyncio.sleep(sleep_no_data)
+                    if not run_forever:
+                        break
+                    continue
                 failed_group_ids: list[int] = []
                 try:
                     await gen_groups_embeddings(
