@@ -163,6 +163,24 @@ class DbChat(TableID):
         )
 
     @staticmethod
+    async def set_sorted(conn: asyncpg.Connection, chat_id: int, is_sorted: bool) -> None:
+        """Mark a chat as done, or as waiting when messages are left, and forget its earlier failures."""
+        await conn.execute(
+            """
+            UPDATE general.chats
+            SET meta = CASE WHEN $2 THEN COALESCE(meta, '{}') || jsonb_build_object('processing_done_at', now(),
+                                                                                    'status', 'done')
+                            ELSE meta - 'status' END
+                           - 'processing_error' - 'processing_error_at' - 'error_message' - 'attempts' - 'retry_after'
+                           - 'has_new_messages'
+            WHERE id = $1
+              AND ($2 AND meta ->> 'status' = 'done') IS NOT TRUE
+            """,
+            chat_id,
+            is_sorted,
+        )
+
+    @staticmethod
     async def set_has_new_messages(conn: asyncpg.Connection, chat_id: int) -> None:
         """Requeue an indexed chat, or have a running indexing requeue it once done."""
         await conn.execute(

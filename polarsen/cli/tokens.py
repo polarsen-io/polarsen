@@ -21,7 +21,7 @@ async def create_token_cmd(
     user_id: int = Option(..., "--user-id", help="Owner user ID"),
     name: str = Option(..., "--name", help="Human-readable token label"),
     scopes: str = Option(
-        ",".join(DEFAULT_TOKEN_SCOPES), "--scopes", help="Comma-separated scopes (read,ask,upload,keys,tokens)"
+        ",".join(DEFAULT_TOKEN_SCOPES), "--scopes", help="Comma-separated scopes (read,ask,upload,keys,tokens,index)"
     ),
     chat_ids: str | None = Option(None, "--chat-ids", help="Optional comma-separated allowed chat IDs"),
     expires_days: int | None = Option(None, "--expires-days", help="Optional lifetime in days"),

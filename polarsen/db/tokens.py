@@ -22,7 +22,7 @@ _TOKEN_RANDOM_BYTES = 32
 _DISPLAY_PREFIX_LEN = 12  # "pls_" + first 8 random characters
 _LAST_USED_THROTTLE_MINUTES = 5
 
-TokenScope = Literal["read", "ask", "upload", "keys", "tokens"]
+TokenScope = Literal["read", "ask", "upload", "keys", "tokens", "index"]
 VALID_TOKEN_SCOPES: frozenset[TokenScope] = frozenset(cast(tuple[TokenScope, ...], get_args(TokenScope)))
 DEFAULT_TOKEN_SCOPES: tuple[TokenScope, ...] = ("read",)
 

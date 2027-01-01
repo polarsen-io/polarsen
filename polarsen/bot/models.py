@@ -66,6 +66,7 @@ class User(TypedDict):
     api_keys: dict[Literal["mistral", "gemini", "openai", "grok", "self_hosted"], str] | None
     meta: dict[str, Any] | None
     uploads: list[ChatUpload]
+    sorter: NotRequired[Literal["polarsen", "agent"]]
 
 
 class UserMeta(TypedDict):
@@ -77,6 +78,20 @@ class V1AskRequest(TypedDict):
     question: str
     model: str
     limit: NotRequired[int]
+
+
+class V1BatchDay(TypedDict):
+    day: str
+    after_id: int
+    last_id: int
+
+
+class V1BatchMessage(TypedDict):
+    id: int
+    time: str
+    user: str | None
+    message: str
+    reply_to_id: int | None
 
 
 class V1ChatDetail(TypedDict):
@@ -105,7 +120,7 @@ type AllowedChatId = int
 
 class V1CreateTokenRequest(TypedDict, closed=True):
     name: str
-    scopes: NotRequired[list[Literal["read", "ask", "upload", "keys", "tokens"]]]
+    scopes: NotRequired[list[Literal["read", "ask", "upload", "keys", "tokens", "index"]]]
     allowed_chat_ids: NotRequired[list[AllowedChatId] | None]
     expires_in_days: NotRequired[int | None]
 
@@ -114,13 +129,22 @@ class V1CreatedToken(TypedDict):
     id: int
     name: str
     token_prefix: str
-    scopes: list[Literal["read", "ask", "upload", "keys", "tokens"]]
+    scopes: list[Literal["read", "ask", "upload", "keys", "tokens", "index"]]
     allowed_chat_ids: list[int] | None
     expires_at: str | None
     revoked_at: str | None
     last_used_at: str | None
     created_at: str
     token: str
+
+
+type Id = int
+
+
+class V1Discussion(TypedDict, closed=True):
+    title: str
+    summary: str
+    ids: list[Id]
 
 
 class V1KeysStatus(TypedDict):
@@ -143,6 +167,23 @@ class V1MessagesPage(TypedDict):
     next_cursor: NotRequired[int | None]
 
 
+class V1PendingDay(TypedDict):
+    day: str
+    after_id: int
+    last_id: int
+    messages: list[V1BatchMessage]
+
+
+class V1SaveDiscussionsRequest(TypedDict, closed=True):
+    days: list[V1BatchDay]
+    discussions: list[V1Discussion]
+
+
+class V1SavedDiscussions(TypedDict):
+    saved: int
+    is_sorted: bool
+
+
 class V1SearchHitMessage(TypedDict):
     id: int
     user: str
@@ -155,6 +196,10 @@ class V1SearchRequest(TypedDict):
     query: str
     chat_id: NotRequired[int | None]
     limit: NotRequired[int]
+
+
+class V1SorterRequest(TypedDict, closed=True):
+    sorter: Literal["polarsen", "agent"]
 
 
 class V1TelegramChat(TypedDict):
@@ -180,7 +225,7 @@ class V1TokenInfo(TypedDict):
     id: int
     name: str
     token_prefix: str
-    scopes: list[Literal["read", "ask", "upload", "keys", "tokens"]]
+    scopes: list[Literal["read", "ask", "upload", "keys", "tokens", "index"]]
     allowed_chat_ids: list[int] | None
     expires_at: str | None
     revoked_at: str | None
@@ -204,8 +249,9 @@ class V1UserInfo(TypedDict):
     first_name: str | None
     last_name: str | None
     token_id: int
-    scopes: list[Literal["read", "ask", "upload", "keys", "tokens"]]
+    scopes: list[Literal["read", "ask", "upload", "keys", "tokens", "index"]]
     allowed_chat_ids: list[int] | None
+    sorter: Literal["polarsen", "agent"]
 
 
 class ValidationError(TypedDict):
@@ -238,6 +284,12 @@ class SourcedAskQuestion(TypedDict):
     response: str
     results: list[SourcedEmbeddingResult]
     question_id: int
+
+
+class V1DiscussionBatch(TypedDict):
+    chat_id: int
+    days: list[V1PendingDay]
+    remaining_messages: int
 
 
 class V1SearchHit(TypedDict):

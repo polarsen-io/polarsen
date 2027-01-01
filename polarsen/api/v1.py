@@ -14,6 +14,12 @@ from starlette import status
 from tracktolib.utils import BytesBuffer
 
 from polarsen import env
+from polarsen.ai.conversations.agent import (
+    InvalidDiscussionsError,
+    SortingConflictError,
+    get_next_batch,
+    save_batch,
+)
 from polarsen.common.chat import ChatSession
 from polarsen.common.search import search_user_messages
 from polarsen.common.utils import AISource, RejectedAPIKeyError, get_source_from_model
@@ -40,13 +46,17 @@ from .v1_models import (
     V1ChatSummary,
     V1CreatedToken,
     V1CreateTokenRequest,
+    V1DiscussionBatch,
     V1KeysStatus,
     V1Message,
     V1MessagesPage,
+    V1SavedDiscussions,
+    V1SaveDiscussionsRequest,
     V1SearchHit,
     V1SearchHitMessage,
     V1SearchRequest,
     V1SearchResponse,
+    V1SorterRequest,
     V1TokenInfo,
     V1UploadStatus,
     V1UserInfo,
@@ -184,7 +194,7 @@ async def _v1_me(
     conn: asyncpg.Connection = Depends(get_conn),
 ) -> V1UserInfo:
     """Return the authenticated user and token scope metadata."""
-    row = await conn.fetchrow("SELECT first_name, last_name FROM general.users WHERE id = $1", auth.user_id)
+    row = await conn.fetchrow("SELECT first_name, last_name, sorter FROM general.users WHERE id = $1", auth.user_id)
     return V1UserInfo(
         user_id=auth.user_id,
         first_name=row["first_name"] if row else None,
@@ -192,7 +202,30 @@ async def _v1_me(
         token_id=auth.token_id,
         scopes=sorted(auth.scopes),
         allowed_chat_ids=sorted(auth.allowed_chat_ids) if auth.allowed_chat_ids is not None else None,
+        sorter=row["sorter"] if row else "polarsen",
     )
+
+
+@v1.put("/me/sorter")
+async def _v1_set_sorter(
+    body: V1SorterRequest,
+    auth: AuthenticatedToken = Depends(require_scope("index")),
+    conn: asyncpg.Connection = Depends(get_conn),
+) -> Status:
+    """Choose who sorts the messages of the whole account into discussions (disallowed for chat-restricted PATs)."""
+    if auth.allowed_chat_ids is not None:
+        raise APIException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            reason="Chat-restricted tokens cannot change who sorts the account",
+            error_code=ErrorCode.forbidden,
+        )
+    if not await UserDB.set_sorter(conn, auth.user_id, body.sorter):
+        raise APIException(
+            status_code=status.HTTP_409_CONFLICT,
+            reason="Polarsen is still sorting one of your chats, try again in a few minutes",
+            error_code=ErrorCode.invalid_action,
+        )
+    return Status(status="ok", message=f"Messages are now sorted by {body.sorter}")
 
 
 @v1.get("/models")
@@ -544,6 +577,62 @@ async def _v1_chat_messages(
         q=q,
         limit=limit,
     )
+
+
+@contextlib.contextmanager
+def _sorting_as_api_error() -> Generator[None]:
+    try:
+        yield
+    except SortingConflictError as exc:
+        raise APIException(
+            status_code=status.HTTP_409_CONFLICT, reason=str(exc), error_code=ErrorCode.invalid_action
+        ) from exc
+    except InvalidDiscussionsError as exc:
+        raise APIException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, reason=str(exc), error_code=ErrorCode.invalid_value
+        ) from exc
+
+
+async def _require_index_scope(
+    auth: AuthenticatedToken = Depends(require_scope("index")),
+    _: AuthenticatedToken = Depends(require_scope("read")),
+) -> AuthenticatedToken:
+    """Both routes below give message ids or texts away, hence `read`."""
+    return auth
+
+
+@v1.get("/chats/{chat_id}/discussions/next")
+async def _v1_next_discussions(
+    chat_id: int = PathParam(gt=0, description="Chat archive identifier"),
+    limit: int = Query(default=100, ge=1, le=500, description="Maximum number of messages to return (1 to 500)"),
+    auth: AuthenticatedToken = Depends(_require_index_scope),
+    conn: asyncpg.Connection = Depends(get_conn),
+) -> V1DiscussionBatch:
+    """Return the oldest messages of a chat that the caller's agent still has to sort into discussions."""
+    await _require_chat_or_404(conn, auth, chat_id)
+    with _sorting_as_api_error():
+        batch = await get_next_batch(conn, chat_id, auth.user_id, limit)
+    return V1DiscussionBatch.model_validate({"chat_id": chat_id, **batch})
+
+
+@v1.post("/chats/{chat_id}/discussions", status_code=status.HTTP_201_CREATED)
+async def _v1_save_discussions(
+    body: V1SaveDiscussionsRequest,
+    chat_id: int = PathParam(gt=0, description="Chat archive identifier"),
+    auth: AuthenticatedToken = Depends(_require_index_scope),
+    conn: asyncpg.Connection = Depends(get_conn),
+) -> V1SavedDiscussions:
+    """Save the discussions of a batch, all or none; each of its messages must be in exactly one."""
+    await _require_chat_or_404(conn, auth, chat_id)
+    with _sorting_as_api_error():
+        is_sorted = await save_batch(
+            conn,
+            chat_id,
+            auth.user_id,
+            days=[{"day": day.day, "after_id": day.after_id, "last_id": day.last_id} for day in body.days],
+            discussions=[{"title": d.title, "summary": d.summary, "ids": d.ids} for d in body.discussions],
+        )
+    return V1SavedDiscussions(saved=len(body.discussions), is_sorted=is_sorted)
 
 
 async def search_user_chats(
