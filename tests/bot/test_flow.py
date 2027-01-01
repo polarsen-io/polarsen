@@ -185,7 +185,15 @@ def test_upload_to_sources(api_url, engine, monkeypatch, lang_code: str, lang: s
     monkeypatch.setattr(bot, "API_URI", api_url)
     monkeypatch.setattr(data, "_USERS", {})
 
-    group = {"id": 1, "type": "private_group", "messages": [{}]}
+    message = {
+        "id": 1,
+        "type": "message",
+        "date": "2024-01-01T10:00:00",
+        "from_id": "user1",
+        "from": "Ada",
+        "text": "hi",
+    }
+    group = {"id": 1, "type": "private_group", "messages": [message]}
     exports = iter(({"users": []}, *({**group, "name": name} for name in ("first", "first", "second"))))
 
     async def _download(_session, _url, **_kwargs) -> tuple[AsyncIterator[bytes], int]:

@@ -345,6 +345,13 @@ def test_zip_transcript(members, filename, expectation):
             id="repeated-unknown-marker-after-a-valid-header",
         ),
         pytest.param(
+            b"12/01/2024, 10:00 - Ann: hi\n"
+            + b"".join(b"12/01/2024, 10:01 x%c - Bob: yo\n" % letter for letter in b"abc"),
+            _NAME,
+            pytest.raises(ArchiveError, match="time format"),
+            id="too-many-unknown-markers",
+        ),
+        pytest.param(
             b"12/01/2024, 10:00 - Ann: hi\n" * 4,
             _NAME,
             pytest.raises(ArchiveError, match="more than 3 messages"),
@@ -388,6 +395,7 @@ def test_bad_files(monkeypatch, data, filename, expectation):
     monkeypatch.setattr(whatsapp, "MAX_ZIP_ENTRIES", 50)
     monkeypatch.setattr(whatsapp, "MAX_MESSAGES", 3)
     monkeypatch.setattr(whatsapp, "MAX_LINES", 20)
+    monkeypatch.setattr(whatsapp, "_MAX_UNKNOWN_MARKERS", 2)
     with expectation:
         assert _load(data, filename)
 

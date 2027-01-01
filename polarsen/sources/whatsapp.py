@@ -28,7 +28,7 @@ MAX_LINES = 5_000_000
 _MAX_NAME_CHARS = 255
 # Lines sharing an unknown time marker before they are a time format and not quoted text
 _MIN_UNKNOWN_HEADERS = 3
-# A time format has a handful of markers: more are not worth remembering
+# A time format has a handful of markers: an export with more is refused
 _MAX_UNKNOWN_MARKERS = 1_000
 
 _ZIP_MAGIC = b"PK\x03\x04"
@@ -550,9 +550,10 @@ def _parse_messages(text: str) -> list[ArchiveMessage]:
         head = _parse_header(line)
         if isinstance(head, _UnknownHead):
             has_unknown = True
-            key = (head.bracket, head.year_first), head.marker
-            if (key in unknown or len(unknown) < _MAX_UNKNOWN_MARKERS) and _split_sender(head.rest) is not None:
-                unknown[key] += 1
+            if _split_sender(head.rest) is not None:
+                unknown[(head.bracket, head.year_first), head.marker] += 1
+                if len(unknown) > _MAX_UNKNOWN_MARKERS:
+                    raise ArchiveError("Unrecognised time format in this WhatsApp export")
         elif head is not None:
             # One export has one layout: a header in another layout is quoted text
             style = style or (head.bracket, head.year_first)
