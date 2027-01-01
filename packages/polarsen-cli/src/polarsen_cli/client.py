@@ -2,7 +2,7 @@ import mimetypes
 from collections.abc import Mapping, MutableMapping, Sequence
 from pathlib import Path
 from typing import BinaryIO, Protocol, cast
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 import msgspec
 import niquests
@@ -19,6 +19,8 @@ from polarsen_cli.models import (
     DiscussionBatch,
     Discussions,
     KeysStatus,
+    Link,
+    LinkResult,
     MessagesPage,
     SavedDiscussions,
     SearchResponse,
@@ -320,6 +322,18 @@ class PolarsenClient:
 
     def revoke_token(self, token_id: int) -> StatusResponse:
         return self._decode(self._raw_request("DELETE", f"/v1/tokens/{token_id}"), StatusResponse)
+
+    def link(self, code: str, *, confirm: bool) -> LinkResult:
+        """Show the chat account behind a one-time code, or link it to this account when confirm is true."""
+        resp = self._raw_request("POST", "/v1/link", json_body={"code": code, "confirm": confirm})
+        return self._decode(resp, LinkResult)
+
+    def list_links(self) -> list[Link]:
+        return self._decode(self._raw_request("GET", "/v1/links"), list[Link])
+
+    def remove_link(self, provider: str, workspace_id: str, account_id: str) -> StatusResponse:
+        path = "/v1/links/" + "/".join(quote(part, safe="") for part in (provider, workspace_id, account_id))
+        return self._decode(self._raw_request("DELETE", path), StatusResponse)
 
     def mcp_post(self, payload: bytes, *, protocol_version: str | None = None) -> tuple[int, bytes]:
         """Post one raw JSON-RPC payload to /mcp and return (status_code, raw_response_bytes)."""

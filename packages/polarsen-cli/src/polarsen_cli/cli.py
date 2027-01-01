@@ -27,11 +27,13 @@ chats_group = CommandGroup("chats", help="Inspect accessible chat archives")
 discussions_group = CommandGroup("discussions", help="Sort messages into discussions with your own agent")
 keys_group = CommandGroup("keys", help="Manage BYOK LLM provider API keys")
 tokens_group = CommandGroup("tokens", help="Manage personal API tokens")
+links_group = CommandGroup("links", help="See and remove the chat accounts (such as Slack) linked to your account")
 
 cli.add_command_group(chats_group)
 cli.add_command_group(discussions_group)
 cli.add_command_group(keys_group)
 cli.add_command_group(tokens_group)
+cli.add_command_group(links_group)
 
 
 def _require_client(base_url: str | None = None) -> PolarsenClient:
@@ -424,6 +426,63 @@ def _tokens_revoke(
     try:
         with _require_client(base_url) as client:
             emit(client.revoke_token(token_id), pretty=pretty)
+    except PolarsenAPIError as exc:
+        _handle_api_error(exc)
+
+
+def _describe(name: str | None, identifier: str) -> str:
+    return f"{name} ({identifier})" if name else identifier
+
+
+@cli.command("link", help="Link a chat account (such as Slack) to your Polarsen account with its one-time code")
+def _link(
+    code: str = Option(..., help="One-time code the Polarsen app showed you"),
+    base_url: str | None = Option(None, "--base-url", help="Polarsen API base URL"),
+    pretty: bool = Option(False, "--pretty", help="Pretty-print JSON output"),
+) -> None:
+    # No flag skips the question: the person owning the token must see who they are letting in
+    if not sys.stdin.isatty():
+        fail("`polarsen link` asks for confirmation and needs an interactive terminal", code="invalid_action")
+    try:
+        with _require_client(base_url) as client:
+            preview = client.link(code, confirm=False)
+            sys.stderr.write(
+                f"This links the {preview.provider} user {_describe(preview.account_name, preview.account_id)}"
+                f" in workspace {_describe(preview.workspace_name, preview.workspace_id)} to your Polarsen account.\n"
+                "Whoever uses that account will be able to ask questions about all your chats.\n"
+                "Go on only if you asked for this code yourself and the user above is you.\n"
+            )
+            sys.stderr.flush()
+            if input("Link this account? [y/N] ").strip().lower() not in ("y", "yes"):
+                fail("Nothing was linked", code="cancelled")
+            emit(client.link(code, confirm=True), pretty=pretty)
+    except PolarsenAPIError as exc:
+        _handle_api_error(exc)
+
+
+@links_group.command("list", help="List the chat accounts that can ask about your chats")
+def _links_list(
+    base_url: str | None = Option(None, "--base-url", help="Polarsen API base URL"),
+    pretty: bool = Option(False, "--pretty", help="Pretty-print JSON output"),
+) -> None:
+    try:
+        with _require_client(base_url) as client:
+            emit(client.list_links(), pretty=pretty)
+    except PolarsenAPIError as exc:
+        _handle_api_error(exc)
+
+
+@links_group.command("remove", help="Remove a linked chat account, so it can no longer ask about your chats")
+def _links_remove(
+    provider: str = Option(..., help="Platform of the account, as shown by `polarsen links list` (e.g. slack)"),
+    workspace_id: str = Option(..., help="workspace_id shown by `polarsen links list`"),
+    account_id: str = Option(..., help="account_id shown by `polarsen links list`"),
+    base_url: str | None = Option(None, "--base-url", help="Polarsen API base URL"),
+    pretty: bool = Option(False, "--pretty", help="Pretty-print JSON output"),
+) -> None:
+    try:
+        with _require_client(base_url) as client:
+            emit(client.remove_link(provider, workspace_id, account_id), pretty=pretty)
     except PolarsenAPIError as exc:
         _handle_api_error(exc)
 

@@ -1,5 +1,5 @@
 group "default" {
-  targets = ["api", "bot", "cli"]
+  targets = ["api", "bot", "cli", "slack"]
   context = "."
 }
 
@@ -47,6 +47,15 @@ target "bot" {
       PROJECT_MODE = "bot"
   }
   tags = [for tag in coalescelist(target.docker-metadata-action.tags, ["${TAG}"]) : "${REGISTRY}/polarsen/bot:${tag}"]
+}
+
+target "slack" {
+  inherits = ["_common"]
+  dockerfile = "infra/slack.Dockerfile"
+  args = {
+      PROJECT_MODE = "slack"
+  }
+  tags = [for tag in coalescelist(target.docker-metadata-action.tags, ["${TAG}"]) : "${REGISTRY}/polarsen/slack:${tag}"]
 }
 
 target "cli" {

@@ -121,6 +121,40 @@ services:
 #    profiles:
 #      - api
 
+  slack:
+    develop:
+      watch:
+        - action: sync+restart
+          path: ../polarsen
+          target: /polarsen
+          ignore:
+            - ai
+            - api
+            - bot
+            - cli
+        - action: rebuild
+          path: ../uv.lock
+    build:
+      context: ..
+      dockerfile: infra/slack.Dockerfile
+      args:
+        PROJECT_MODE: "slack"
+    restart: unless-stopped
+    # Lets the answers in progress finish: an API call can take up to 120 s
+    stop_grace_period: 130s
+    environment:
+      - PYTHONUNBUFFERED=1
+      - SLACK_APP_TOKEN=${SLACK_APP_TOKEN:-}
+      - SLACK_BOT_TOKEN=${SLACK_BOT_TOKEN:-}
+      - API_URI=${API_URI:-http://api:5050}
+      - INTERNAL_API_TOKEN=${INTERNAL_API_TOKEN:-dev-internal-api-token}
+      - SENTRY_DSN=${SENTRY_DSN:-}
+    command: [ "start", "-v" ]
+    depends_on:
+      - api
+    profiles:
+      - slack
+
   uploads-listener:
     develop:
       watch:

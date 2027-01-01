@@ -48,7 +48,7 @@ jobs:
           files: |
             ./docker-bake.hcl
             cwd://${{ steps.meta.outputs.bake-file }}
-          targets: api,bot,cli
+          targets: api,bot,cli,slack
           set: |
             *.args.VERSION=${{ steps.meta.outputs.version }}
 
@@ -62,7 +62,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        image: [api, bot, cli]
+        image: [api, bot, cli, slack]
 
     steps:
 

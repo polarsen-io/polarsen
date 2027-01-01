@@ -37,6 +37,7 @@ from .models import (
 )
 from .mcp import lifespan_mcp, mcp_router
 from .mini_app import mini_app_router
+from .slack import slack as slack_router
 from .utils import APIException, ErrorCode, get_user, resolve_upload_chat_codes
 from .v1 import v1 as v1_router
 
@@ -393,6 +394,7 @@ async def _get_models() -> list[AIModel]:
 
 
 app.include_router(internal)
+app.include_router(slack_router)
 app.include_router(v1_router)
 app.include_router(mcp_router)
 app.include_router(mini_app_router)

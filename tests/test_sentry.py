@@ -56,6 +56,35 @@ ASK_URL = "http://api:5050/chats/1/ask?api_key=sk-secret&question=hello"
             },
             id="pat-scrubbing",
         ),
+        pytest.param(
+            {
+                "message": "Bearer xoxb-12345-67890-AbCdEfGhIj and xapp-1-A0B1-123-abcdef0123",
+                "exception": {"values": [{"value": "refresh xoxe.xoxp-1-Mi0xLTEyMzQ1 or xoxe-1-AbCdEfGh failed"}]},
+                "breadcrumbs": {
+                    "values": [
+                        {
+                            "message": "POST https://hooks.slack.com/commands/T0TEAM/123/SeCrEtHoOk failed",
+                            "data": {"url": "https://hooks.slack.com/commands/T0TEAM/123/SeCrEtHoOk?x=1"},
+                        },
+                        {"data": {"url": "https://slack.com/api/chat.postMessage"}},
+                    ]
+                },
+            },
+            {
+                "message": "Bearer xoxb-<redacted> and xapp-<redacted>",
+                "exception": {"values": [{"value": "refresh xoxe.xoxp-<redacted> or xoxe-<redacted> failed"}]},
+                "breadcrumbs": {
+                    "values": [
+                        {
+                            "message": "POST https://hooks.slack.com/<redacted> failed",
+                            "data": {"url": "https://hooks.slack.com/<redacted>"},
+                        },
+                        {"data": {"url": "https://slack.com/api/chat.postMessage"}},
+                    ]
+                },
+            },
+            id="slack-tokens-and-hooks",
+        ),
         pytest.param({"message": "boom"}, {"message": "boom"}, id="no-request"),
     ],
 )

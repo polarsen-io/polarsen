@@ -33,6 +33,12 @@ polarsen keys list
 polarsen keys set openai --api-key-stdin <<< "$OPENAI_API_KEY"
 polarsen tokens list
 polarsen tokens create "claude-read-only" --scopes read --chat-ids 42 --expires-in-days 30
+
+# Link your Slack user to your account with the code the Polarsen Slack app gave you (asks for confirmation)
+polarsen link <CODE>
+# See which chat accounts can ask about your chats, and remove one
+polarsen links list
+polarsen links remove slack <workspace_id> <account_id>
 ```
 
 ## Sort and search with your own agent

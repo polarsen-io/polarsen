@@ -5,6 +5,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from polarsen.common.utils import AISource
 from polarsen.db.ai import Sorter
+from polarsen.db.identities import IdentityProvider
 from polarsen.db.tokens import TokenScope
 
 __all__ = (
@@ -18,6 +19,9 @@ __all__ = (
     "V1Discussion",
     "V1DiscussionBatch",
     "V1KeysStatus",
+    "V1Link",
+    "V1LinkRequest",
+    "V1LinkResult",
     "V1Message",
     "V1MessagesPage",
     "V1PendingDay",
@@ -235,3 +239,31 @@ class V1UploadStatus(BaseModel):
 
 class V1KeysStatus(BaseModel):
     keys: dict[AISource, bool] = Field(description="Map of AI provider names to whether a BYOK key is configured")
+
+
+class V1LinkRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    code: str = Field(min_length=1, max_length=64, description="One-time link code shown by the chat app")
+    confirm: bool = Field(
+        default=False,
+        description="False only shows which account the code belongs to; true links it and uses up the code",
+    )
+
+
+class V1LinkResult(BaseModel):
+    provider: IdentityProvider = Field(description="Platform of the external account")
+    workspace_id: str = Field(min_length=1, max_length=99, description="Workspace identifier on the platform")
+    workspace_name: str | None = Field(max_length=199, description="Workspace name, when the platform gave one")
+    account_id: str = Field(min_length=1, max_length=99, description="Account identifier on the platform")
+    account_name: str | None = Field(max_length=199, description="Account name, when the platform gave one")
+    linked: bool = Field(description="Whether the account is now linked to the authenticated user")
+
+
+class V1Link(BaseModel):
+    provider: IdentityProvider = Field(description="Platform of the linked account")
+    workspace_id: str = Field(min_length=1, max_length=99, description="Workspace identifier on the platform")
+    workspace_name: str | None = Field(max_length=199, description="Workspace name known when the link was made")
+    account_id: str = Field(min_length=1, max_length=99, description="Account identifier on the platform")
+    account_name: str | None = Field(max_length=199, description="Account name known when the link was made")
+    created_at: dt.datetime = Field(description="UTC timestamp when the link was confirmed")

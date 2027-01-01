@@ -1,0 +1,38 @@
+# Slack app manifest for Polarsen: https://docs.slack.dev/reference/app-manifest
+# Create the app from it at https://api.slack.com/apps > Create New App > From a manifest.
+display_information:
+  name: Polarsen
+  description: Ask questions about the chats you imported into Polarsen
+features:
+  app_home:
+    home_tab_enabled: false
+    # Lets a user write to the app in a direct message
+    messages_tab_enabled: true
+    messages_tab_read_only_enabled: false
+  bot_user:
+    display_name: Polarsen
+    always_online: false
+  slash_commands:
+    - command: /polarsen
+      description: Ask Polarsen about your chats
+      usage_hint: "ask <question> | chats [id] | model [name] | unlink | help"
+      should_escape: false
+oauth_config:
+  scopes:
+    bot:
+      # Answer in the direct message the user wrote in
+      - chat:write
+      # Receive /polarsen; its answers go through Slack's response_url and are only visible to the caller
+      - commands
+      # Receive the direct messages sent to the app, and nothing else: no channel is ever read
+      - im:history
+settings:
+  event_subscriptions:
+    bot_events:
+      - message.im
+  interactivity:
+    is_enabled: false
+  org_deploy_enabled: false
+  # Socket Mode: the app connects out to Slack, so Polarsen needs no public URL
+  socket_mode_enabled: true
+  token_rotation_enabled: false

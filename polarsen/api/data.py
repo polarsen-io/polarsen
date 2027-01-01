@@ -94,6 +94,21 @@ class User:
         return profile or "User"
 
     @staticmethod
+    async def get_meta(conn: asyncpg.Connection, user_id: int) -> dict:
+        """Return the user's stored preferences, empty when none are set."""
+        meta = await conn.fetchval("SELECT meta FROM general.users WHERE id = $1", user_id)
+        return meta if isinstance(meta, dict) else {}
+
+    @staticmethod
+    async def merge_meta(conn: asyncpg.Connection, user_id: int, values: Mapping[str, object]) -> None:
+        """Set some preference keys without touching the others."""
+        await conn.execute(
+            "UPDATE general.users SET meta = COALESCE(meta, '{}'::jsonb) || $2::jsonb WHERE id = $1",
+            user_id,
+            dict(values),
+        )
+
+    @staticmethod
     async def set_api_key(conn: asyncpg.Connection, user_id: int, source: AISource, raw_key: str) -> bool:
         """Atomically store one encrypted provider key and requeue the user's failed chats."""
         stripped = raw_key.strip()

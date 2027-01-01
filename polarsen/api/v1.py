@@ -24,7 +24,8 @@ from polarsen.common.chat import ChatSession
 from polarsen.common.search import search_user_messages
 from polarsen.common.utils import AISource, RejectedAPIKeyError, get_source_from_model
 from polarsen.db import ChatUpload as ChatUploadDB
-from polarsen.db.tokens import AuthenticatedToken, UserToken
+from polarsen.db.identities import IdentityLinkCode, IdentityProvider, UserIdentity
+from polarsen.db.tokens import AuthenticatedToken, TokenScope, UserToken
 from polarsen.logs import logs
 from polarsen.s3_utils import s3_delete_object, s3_file_upload
 from polarsen.utils import compute_md5
@@ -48,6 +49,9 @@ from .v1_models import (
     V1CreateTokenRequest,
     V1DiscussionBatch,
     V1KeysStatus,
+    V1Link,
+    V1LinkRequest,
+    V1LinkResult,
     V1Message,
     V1MessagesPage,
     V1SavedDiscussions,
@@ -964,3 +968,127 @@ async def _v1_delete_key(
     """Delete one BYOK provider key for the authenticated user."""
     await UserDB.delete_api_key(conn, user_id=auth.user_id, source=source)
     return Status(status="ok", message=f"Deleted API key for {source}")
+
+
+# Linking lets the chat account list and ask every archive from then on, so the token must hold what it hands over
+# (read, ask) and the right to issue credentials (tokens)
+_LINK_SCOPES: tuple[TokenScope, ...] = ("ask", "read", "tokens")
+
+
+def _refuse_chat_restricted(auth: AuthenticatedToken) -> None:
+    """Links reach every chat of the account, so a token limited to some chats cannot see or change them."""
+    if auth.allowed_chat_ids is not None:
+        raise APIException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            reason="Chat-restricted tokens cannot manage linked chat accounts",
+            error_code=ErrorCode.forbidden,
+        )
+
+
+@v1.post("/link")
+async def _v1_link(
+    body: V1LinkRequest,
+    auth: AuthenticatedToken = Depends(require_user_token),
+    conn: asyncpg.Connection = Depends(get_conn),
+) -> V1LinkResult:
+    """Show the chat account behind a one-time code, then link it to the authenticated user once confirmed."""
+    missing = [scope for scope in _LINK_SCOPES if not auth.has_scope(scope)]
+    if missing:
+        raise APIException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            reason=f"Linking a chat account needs a token with the scopes {', '.join(_LINK_SCOPES)}",
+            error_code=ErrorCode.forbidden,
+        )
+    _refuse_chat_restricted(auth)
+    # Same rule as issuing a token: nothing a token creates may outlive it, and a link never expires
+    if auth.expires_at is not None:
+        raise APIException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            reason="A link does not expire, so it cannot be made with an expiring token: use a token without an expiry",
+            error_code=ErrorCode.forbidden,
+        )
+
+    async with conn.transaction():
+        code = await IdentityLinkCode.claim(conn, body.code, consume=body.confirm)
+        owner_id = None
+        if code is not None:
+            owner_id = (
+                await UserIdentity.link(
+                    conn,
+                    user_id=auth.user_id,
+                    provider=code.provider,
+                    external_id=code.external_id,
+                    workspace_name=code.workspace_name,
+                    account_name=code.account_name,
+                )
+                if body.confirm
+                else await UserIdentity.get_user_id(conn, code.provider, code.external_id)
+            )
+    # Raised after the transaction so a wrong guess stays counted
+    if code is None:
+        raise APIException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            reason="Invalid or expired link code",
+            error_code=ErrorCode.not_found,
+        )
+    if owner_id is not None and owner_id != auth.user_id:
+        raise APIException(
+            status_code=status.HTTP_409_CONFLICT,
+            reason="This chat account is already linked to another user",
+            error_code=ErrorCode.already_exists,
+        )
+    workspace_id, _, account_id = code.external_id.partition(":")
+    return V1LinkResult(
+        provider=code.provider,
+        workspace_id=workspace_id,
+        workspace_name=code.workspace_name,
+        account_id=account_id or workspace_id,
+        account_name=code.account_name,
+        linked=owner_id == auth.user_id,
+    )
+
+
+_LINK_ID_PATTERN = r"^[A-Za-z0-9._-]{1,99}$"
+
+
+@v1.get("/links")
+async def _v1_list_links(
+    auth: AuthenticatedToken = Depends(require_scope("read")),
+    conn: asyncpg.Connection = Depends(get_conn),
+) -> list[V1Link]:
+    """List the chat accounts allowed to ask about the authenticated user's chats."""
+    _refuse_chat_restricted(auth)
+    links: list[V1Link] = []
+    for identity in await UserIdentity.list_for_user(conn, auth.user_id):
+        workspace_id, _, account_id = identity.external_id.partition(":")
+        links.append(
+            V1Link(
+                provider=identity.provider,
+                workspace_id=workspace_id,
+                workspace_name=identity.workspace_name,
+                account_id=account_id or workspace_id,
+                account_name=identity.account_name,
+                created_at=identity.created_at,
+            )
+        )
+    return links
+
+
+@v1.delete("/links/{provider}/{workspace_id}/{account_id}")
+async def _v1_remove_link(
+    provider: IdentityProvider = PathParam(description="Platform of the linked account"),
+    workspace_id: str = PathParam(pattern=_LINK_ID_PATTERN, description="Workspace identifier from /v1/links"),
+    account_id: str = PathParam(pattern=_LINK_ID_PATTERN, description="Account identifier from /v1/links"),
+    auth: AuthenticatedToken = Depends(require_scope("tokens")),
+    conn: asyncpg.Connection = Depends(get_conn),
+) -> Status:
+    """Remove one of the authenticated user's links, so that chat account can no longer ask about their chats."""
+    _refuse_chat_restricted(auth)
+    removed = await UserIdentity.unlink(conn, provider, f"{workspace_id}:{account_id}", user_id=auth.user_id)
+    if not removed:
+        raise APIException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            reason="Link not found",
+            error_code=ErrorCode.not_found,
+        )
+    return Status(status="ok", message=f"Removed the link with {provider} account {account_id}")
