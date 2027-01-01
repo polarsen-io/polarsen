@@ -161,14 +161,12 @@ docker buildx bake
 ### Generate the API models
 
 Generate and stage `polarsen/bot/models.py` from the current checkout without starting the API.
-The pre-commit hook runs the same command when you change `polarsen/api/`.
+The pre-commit hook runs the same command when you add or change a file in `polarsen/`, and CI checks the result.
 
 ```bash
 ./bin/gen-api-model.sh
 git diff --cached -- polarsen/bot/models.py
 ```
-
-To use a running API instead, pass its schema URL with `./bin/gen-api-model.sh http://localhost:5050/openapi.json`.
 
 
 
