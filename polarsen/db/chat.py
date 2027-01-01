@@ -353,35 +353,42 @@ class DBChatMessage(TableID):
 
     @staticmethod
     async def is_other_chat(conn: asyncpg.Connection, messages: Iterable[ArchiveMessage], *, chat_id: int) -> bool:
-        """Return whether the chat holds messages but shares too few with messages, over the period both cover."""
+        """
+        Return whether the chat holds messages but shares too few with messages, over the period these cover,
+        or holds them under dates read in the other day/month order.
+        """
         dates = {_strip_nul(message.code): message.sent_at for message in messages}
         if not dates:
             return False
         # Two chats can hold the same short text in the same minute: ask for most of them, and two when there are two
         return await conn.fetchval(
             """
-            WITH new AS (SELECT * FROM unnest($2::text[], $3::timestamptz[]) AS n(code, sent_at)),
+            WITH new AS (SELECT * FROM unnest($2::text[], $3::timestamptz[], $4::timestamptz[]) AS n(code, sent_at, swapped_at)),
                  stored AS (SELECT internal_code AS code, sent_at FROM general.chat_messages WHERE chat_id = $1),
+                 gone AS (SELECT sent_at FROM stored WHERE NOT EXISTS (SELECT FROM new WHERE new.code = stored.code)),
                  compared AS (
-                     SELECT count(stored.code)                                                   AS nb_stored,
-                            count(new.code)                                                      AS nb_new,
-                            count(*) FILTER (WHERE new.code = stored.code)                       AS nb_shared,
-                            count(*) FILTER (WHERE new.code IS NULL
-                                AND stored.sent_at BETWEEN new_period.first AND new_period.last) AS nb_gone,
-                            -- Dates read in another order can move the stored messages out of the new period
-                            count(*) FILTER (WHERE stored.code IS NULL
-                                AND new.sent_at BETWEEN old_period.first AND old_period.last)    AS nb_added
-                     FROM stored
-                              FULL JOIN new ON new.code = stored.code
-                              CROSS JOIN (SELECT min(sent_at) AS first, max(sent_at) AS last FROM new) new_period
-                              CROSS JOIN (SELECT min(sent_at) AS first, max(sent_at) AS last FROM stored) old_period)
-            SELECT nb_stored > 0
-               AND (nb_shared <= GREATEST(nb_gone, nb_added) OR nb_shared < LEAST(2, nb_stored, nb_new))
+                     SELECT count(*)                                                                   AS nb_new,
+                            count(stored.code)                                                         AS nb_shared,
+                            -- Only a message of 1 January, 2 February... keeps its date in the other order
+                            count(stored.code) FILTER (WHERE swapped_at IS DISTINCT FROM new.sent_at)  AS nb_same_order,
+                            count(*) FILTER (WHERE stored.code IS NULL AND swapped_at <> new.sent_at
+                                AND swapped_at IN (SELECT sent_at FROM gone))                          AS nb_other_order,
+                            (SELECT count(*) FROM gone)                                                AS nb_gone,
+                            (SELECT count(*) FROM gone
+                             WHERE sent_at BETWEEN (SELECT min(sent_at) FROM new)
+                                       AND (SELECT max(sent_at) FROM new))                             AS nb_gone_in_period
+                     FROM new
+                              LEFT JOIN stored ON stored.code = new.code)
+            SELECT nb_shared + nb_gone > 0
+               AND (nb_shared <= nb_gone_in_period
+                   OR nb_shared < LEAST(2, nb_shared + nb_gone, nb_new)
+                   OR nb_other_order > nb_same_order)
             FROM compared
             """,
             chat_id,
             list(dates),
             list(dates.values()),
+            [_swap_day_and_month(sent_at) for sent_at in dates.values()],
         )
 
     @staticmethod
@@ -502,6 +509,10 @@ class TelegramGroup(msgspec.Struct):
 def _strip_nul(value: str) -> str:
     # PostgreSQL text cannot hold NUL
     return value.replace("\x00", "") if "\x00" in value else value
+
+
+def _swap_day_and_month(moment: dt.datetime) -> dt.datetime | None:
+    return moment.replace(month=moment.day, day=moment.month) if moment.day <= 12 else None
 
 
 def _storable_message(message: ArchiveMessage) -> ArchiveMessage:
