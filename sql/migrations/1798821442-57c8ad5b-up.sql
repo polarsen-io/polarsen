@@ -1,4 +1,4 @@
--- Prev-file: 1798186298-4d850b14-up.sql
+-- Prev-file: 1798706346-1a486c25-up.sql
 -- Author: julien@polarsen.io
 -- Description: Slack and WhatsApp chat types, several chats per upload, chosen conversations and longer messages
 

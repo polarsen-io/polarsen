@@ -48,9 +48,15 @@ class User(TypedDict):
     internal_code: str
     api_keys: dict[str, str] | None
     meta: dict | None
+    sorter: str
 
 
-def gen_user(telegram_id: str | None = None, api_keys: dict[str, str] | None = None, meta: dict | None = None) -> User:
+def gen_user(
+    telegram_id: str | None = None,
+    api_keys: dict[str, str] | None = None,
+    meta: dict | None = None,
+    sorter: str = "polarsen",
+) -> User:
     _id = Fake.id()
     return {
         "id": _id,
@@ -60,6 +66,7 @@ def gen_user(telegram_id: str | None = None, api_keys: dict[str, str] | None = N
         "internal_code": f"user-{_id}" if telegram_id is None else f"telegram_{telegram_id}",
         "api_keys": api_keys,
         "meta": meta,
+        "sorter": sorter,
     }
 
 

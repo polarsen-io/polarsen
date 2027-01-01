@@ -483,6 +483,7 @@ class TestUsers:
             "meta": user["meta"],
             "chats": [],
             "uploads": expected_uploads,
+            "sorter": "polarsen",
         }
 
     @pytest.mark.parametrize(

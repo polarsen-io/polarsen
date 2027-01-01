@@ -14,7 +14,7 @@ from rich.progress import track
 from polarsen.common.models import gemini, mistral
 from polarsen.common.models.utils import parse_json_response
 from polarsen.common.utils import REASONING_OFF_MODELS, AISource, get_source_from_model, open_llm_client
-from polarsen.db import GroupMethod, MessageGroup, MessageGroupChat, Requests, UsageToken, get_unique_identifier
+from polarsen.db import DbChat, GroupMethod, MessageGroup, MessageGroupChat, Requests, UsageToken, get_unique_identifier
 from polarsen.logs import logs
 
 
@@ -27,8 +27,12 @@ __all__ = (
     "ParamsV2",
     "SEGMENTATION_MODEL",
     "SEGMENTATION_MODELS",
+    "SortingConflictError",
     "apply_conversation_segmentation",
+    "get_days_to_group",
     "get_messages_by_dates",
+    "save_discussions",
+    "update_chat_status",
 )
 
 GROUPING_V2 = GroupMethod(name="v2", internal_code="v2")
@@ -259,6 +263,10 @@ async def apply_conversation_segmentation(
     return results, not_classified_ids, token, _invalid_ids
 
 
+class SortingConflictError(Exception):
+    """Raised when the messages of a chat may not be sorted now, or were meanwhile."""
+
+
 class ParamsV2(TypedDict):
     days: NotRequired[list[dt.date]]
     from_date: NotRequired[dt.date]
@@ -268,7 +276,7 @@ class ParamsV2(TypedDict):
     disable_thinking: NotRequired[bool]
 
 
-async def _get_days_to_group(
+async def get_days_to_group(
     conn: asyncpg.Connection, chat_id: int, from_date: dt.date | None = None, force: bool = False
 ) -> dict[dt.date, int]:
     """Map each day holding ungrouped messages to the last message its previous grouping saw, or 0."""
@@ -298,6 +306,75 @@ async def _get_days_to_group(
     return {x["day"]: x["last_msg_id"] for x in rows}
 
 
+async def _get_last_group_id(conn: asyncpg.Connection, chat_id: int) -> int | None:
+    return await conn.fetchval("SELECT max(id) FROM ai.message_groups WHERE chat_id = $1", chat_id)
+
+
+async def _lock_sortable_chat(conn: asyncpg.Connection, chat_id: int, last_group_id: int | None) -> None:
+    """Lock a chat, or raise if Polarsen may not sort it or anyone else did after `last_group_id`."""
+    if not conn.is_in_transaction():
+        raise RuntimeError("_lock_sortable_chat must be called in a transaction")
+    # The chat first, then its owner: every writer takes these locks in this order
+    await conn.execute("SELECT FROM general.chats WHERE id = $1 FOR UPDATE", chat_id)
+    sorter = await conn.fetchval(
+        """
+        SELECT u.sorter
+        FROM general.chats c
+                 JOIN general.users u ON u.id = c.created_by
+        WHERE c.id = $1
+          AND NOT c.quarantined
+            FOR SHARE OF u
+        """,
+        chat_id,
+    )
+    if sorter is None:
+        raise SortingConflictError(f"Chat {chat_id} is gone")
+    if sorter == "agent":
+        raise SortingConflictError(f"The owner of chat {chat_id} sorts their messages with their own agent")
+    if await _get_last_group_id(conn, chat_id) != last_group_id:
+        raise SortingConflictError(f"Messages of chat {chat_id} were sorted by someone else meanwhile")
+
+
+async def update_chat_status(conn: asyncpg.Connection, chat_id: int) -> bool:
+    """Mark a chat as done or waiting from the messages left to sort, and return whether none is."""
+    async with conn.transaction():
+        await conn.execute("SELECT FROM general.chats WHERE id = $1 FOR UPDATE", chat_id)
+        is_sorted = not await get_days_to_group(conn, chat_id)
+        await DbChat.set_sorted(conn, chat_id, is_sorted)
+    return is_sorted
+
+
+async def save_discussions(
+    conn: asyncpg.Connection,
+    discussions: Iterable[ConversationSegResult],
+    *,
+    chat_id: int,
+    day: dt.date,
+    last_msg_id: int,
+    group_method_id: int,
+    run_id: uuid.UUID,
+) -> list[int]:
+    """Save one day's discussions, whose messages up to `last_msg_id` then count as grouped, and return their ids."""
+    if not conn.is_in_transaction():
+        raise RuntimeError("save_discussions must be called in a transaction")
+    group_ids: list[int] = []
+    for discussion in discussions:
+        group_id = await MessageGroup(
+            chat_id=chat_id,
+            group_method_id=group_method_id,
+            summary=discussion["summary"],
+            title=discussion["title"],
+            internal_code=get_unique_identifier(discussion["ids"], day.isoformat() + str(run_id)),
+            meta={"day": day.isoformat(), "last_msg_id": last_msg_id},
+            run_id=run_id,
+        ).upsert(conn)
+        await MessageGroupChat.bulk_save(
+            conn, [MessageGroupChat(chat_id=chat_id, group_id=group_id, msg_id=msg_id) for msg_id in discussion["ids"]]
+        )
+        group_ids.append(group_id)
+    return group_ids
+
+
 async def run_group_messages(
     conn: asyncpg.Connection,
     chat_id: int,
@@ -320,9 +397,10 @@ async def run_group_messages(
 
     _method_id = await GROUPING_V2.upsert(conn)
 
+    last_group_id = await _get_last_group_id(conn, chat_id)
     # Explicitly requested days are grouped again in full
     days_to_group = (
-        dict.fromkeys(_days, 0) if _days else await _get_days_to_group(conn, chat_id, params.get("from_date"), force)
+        dict.fromkeys(_days, 0) if _days else await get_days_to_group(conn, chat_id, params.get("from_date"), force)
     )
     nb_days = len(days_to_group)
     logs.info(f"Found {nb_days} days to process")
@@ -339,6 +417,9 @@ async def run_group_messages(
         nb_messages += _nb_messages
         start = time.time()
 
+        # Allows this day only: a later switch lets its call end, and refuses the result
+        async with conn.transaction():
+            await _lock_sortable_chat(conn, chat_id, last_group_id)
         discussions, missing_ids, token, invalid_ids = await apply_conversation_segmentation(
             messages,
             conn=conn,
@@ -369,32 +450,29 @@ async def run_group_messages(
         }
         # Persist the whole day atomically so a mid-day failure cannot mark the day complete on retry.
         async with conn.transaction():
+            await _lock_sortable_chat(conn, chat_id, last_group_id)
             await Requests.update(conn, request_meta)
 
-            group_meta = {"day": _day.isoformat(), "last_msg_id": max((m["id"] for m in messages), default=after_id)}
-            for discussion in track(
-                discussions, disable=not show_progress, show_speed=True, description="Discussions..."
-            ):
+            valid: list[ConversationSegResult] = []
+            for discussion in discussions:
                 valid_ids = [msg_id for msg_id in discussion["ids"] if msg_id not in invalid_ids]
                 if not valid_ids:
                     logs.warning(f"Skipping a discussion of chat {chat_id} with no valid message IDs")
                     continue
-                _group = MessageGroup(
-                    chat_id=chat_id,
-                    group_method_id=_method_id,
-                    summary=discussion["summary"],
-                    title=discussion["title"],
-                    internal_code=get_unique_identifier(valid_ids, _day.isoformat() + str(run_id)),
-                    meta=group_meta,
-                    run_id=run_id,
-                )
-                _group_id = await _group.upsert(conn)
-                _group_messages = (
-                    MessageGroupChat(chat_id=chat_id, group_id=_group_id, msg_id=msg_id) for msg_id in valid_ids
-                )
-                await MessageGroupChat.bulk_save(conn, _group_messages)
-                if len(valid_ids) < NB_MIN_MESSAGES:
-                    logs.warning(f"Discussion {_group_id} has less than {NB_MIN_MESSAGES} messages")
+                valid.append({"title": discussion["title"], "summary": discussion["summary"], "ids": valid_ids})
+            group_ids = await save_discussions(
+                conn,
+                valid,
+                chat_id=chat_id,
+                day=_day,
+                last_msg_id=max((m["id"] for m in messages), default=after_id),
+                group_method_id=_method_id,
+                run_id=run_id,
+            )
+            last_group_id = max(group_ids, default=last_group_id)
+            for group_id, discussion in zip(group_ids, valid):
+                if len(discussion["ids"]) < NB_MIN_MESSAGES:
+                    logs.warning(f"Discussion {group_id} has less than {NB_MIN_MESSAGES} messages")
 
         nb_discussions += len(discussions)
         nb_input_tokens += token["input"]

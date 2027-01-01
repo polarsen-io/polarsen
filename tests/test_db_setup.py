@@ -243,7 +243,7 @@ def test_several_chats_migration_round_trip_keeps_processed_uploads(engine, loop
     async def _migrate(direction: str) -> None:
         async with get_conn(PG_URL, no_init=True) as conn:
             if direction == "down":
-                newer = [f for f in MIGRATIONS_DIR.glob("*-up.sql") if f.name >= "1798577400-57c8ad5b-up.sql"]
+                newer = [f for f in MIGRATIONS_DIR.glob("*-up.sql") if f.name >= "1798821442-57c8ad5b-up.sql"]
                 await migrate_down(conn, MIGRATIONS_DIR, nb_migrations=len(newer))
             else:
                 await migrate_up(conn, MIGRATIONS_DIR)

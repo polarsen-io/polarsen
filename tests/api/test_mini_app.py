@@ -82,16 +82,26 @@ def test_telegram_session(mini_app_on, client, monkeypatch, init_data: str, expe
 
 
 @pytest.mark.parametrize(
-    "api_keys,selected,waiting_state",
+    "api_keys,sorter,selected,waiting_state",
     [
-        pytest.param({"mistral": "k"}, "ready", "indexing", id="ready-one-selected"),
-        pytest.param({"mistral": "k"}, "waiting", "indexing", id="waiting-one-selected"),
-        pytest.param({"mistral": " ", "x": "k"}, "other", "needs_ai_key", id="no-usable-key-and-foreign-chat-selected"),
-        pytest.param(None, None, "needs_ai_key", id="never-chose-anything"),
+        pytest.param({"mistral": "k"}, "polarsen", "ready", "indexing", id="ready-one-selected"),
+        pytest.param({"mistral": "k"}, "polarsen", "waiting", "indexing", id="waiting-one-selected"),
+        pytest.param(
+            {"mistral": " ", "x": "k"},
+            "polarsen",
+            "other",
+            "needs_ai_key",
+            id="no-usable-key-and-foreign-chat-selected",
+        ),
+        pytest.param(None, "polarsen", None, "needs_ai_key", id="never-chose-anything"),
+        pytest.param(None, "agent", None, "indexing", id="own-agent-needs-no-key"),
     ],
 )
-def test_session_lists_own_chats(mini_app_on, client, engine, api_keys, selected: str | None, waiting_state: str):
-    user, other = gen_user(telegram_id=f"user{ALLOWED_USER}", api_keys=api_keys), gen_user(telegram_id="user43")
+def test_session_lists_own_chats(
+    mini_app_on, client, engine, api_keys, sorter: str, selected: str | None, waiting_state: str
+):
+    user = gen_user(telegram_id=f"user{ALLOWED_USER}", api_keys=api_keys, sorter=sorter)
+    other = gen_user(telegram_id="user43")
     chats = {
         "ready": gen_chat(created_by=user["id"], meta={"status": "done"}),
         "waiting": gen_chat(created_by=user["id"]),

@@ -219,7 +219,7 @@ async def handle_file_upload(client: TelegramClient, update: TgUpdate) -> None:
         return
 
     confirmation = user.t("chat_uploaded")
-    if not any(user.api_keys.values()):
+    if user.needs_ai_key:
         confirmation += "\n\n" + user.t("upload_needs_ai_key")
     await client.reply(message, confirmation)
 
@@ -516,7 +516,7 @@ class CallbackPrefix(Enum):
 
 
 async def _reply_chat_list(client: TelegramClient, message: TgMessage, user: User) -> None:
-    html = fmt_chats(chats=user.chats, uploads=user.uploads, t=user.t, has_ai_key=any(user.api_keys.values()))
+    html = fmt_chats(chats=user.chats, uploads=user.uploads, t=user.t, has_ai_key=not user.needs_ai_key)
     if html is None:
         await client.reply(message, user.t("no_chats"))
         return
