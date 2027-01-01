@@ -64,7 +64,7 @@ Limits:
 - The chat text is at most 64 MiB and 500,000 messages. The whole upload, ZIP included, is at most `CHAT_UPLOAD_MAX_BYTES` (256 MiB by default).
 - Text only: media, deleted messages and system lines are skipped, and a caption is kept. Exports do not say which message a reply answers.
 - Times are the local time of the phone that made the export, stored as written, without a time zone.
-- A day above 12 decides the day/month order of the file. Otherwise the order that keeps messages chronological is used, then the one covering the shorter period, else day first.
+- A day above 12 decides the day/month order of the file. Otherwise the order that keeps messages chronological is used, then the one covering the shorter period, else day first. A later export that shows this was wrong is refused: delete the chat first, then import it again.
 - WhatsApp leaves the oldest messages out of very long chats, and does not document the limit.
 - An export named like a chat you already imported, but sharing too few messages with it, is refused. Rename the file to import it as a separate chat.
 - A contact renamed in your phone is imported as a new sender.

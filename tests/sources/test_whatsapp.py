@@ -352,6 +352,13 @@ def test_zip_transcript(members, filename, expectation):
             id="too-many-unknown-markers",
         ),
         pytest.param(
+            b"12/01/2024, 10:00 - Ann: hi\n"
+            + b"".join(b"[12/01/2024, 10:01:00 x%c] Bob: yo\n" % letter for letter in b"abc"),
+            _NAME,
+            nullcontext(),
+            id="unknown-markers-quoted-from-another-layout",
+        ),
+        pytest.param(
             b"12/01/2024, 10:00 - Ann: hi\n" * 4,
             _NAME,
             pytest.raises(ArchiveError, match="more than 3 messages"),
