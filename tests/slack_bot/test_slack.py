@@ -10,7 +10,7 @@ import pytest
 from polarsen.slack_bot import app as app_module, slack as slack_module
 from polarsen.slack_bot.app import SlackApp
 from polarsen.slack_bot.data import ApiResponse, PolarsenApi, SlackUser
-from polarsen.slack_bot.slack import Envelope, SlackClient, SlackError, SlackRateLimit
+from polarsen.slack_bot.slack import Envelope, SlackClient, SlackError, SlackRateLimit, SlackSocket
 from tests.slack_bot.fakes import APP_TOKEN, BOT_TOKEN, FakeResponse, FakeSlack, Step, dm, slash
 
 _HOOK = "https://hooks.slack.com/commands/T0TEAM/1/hook-secret"
@@ -235,6 +235,8 @@ def test_dm_is_answered_in_its_thread(loop, event, thread_ts):
         pytest.param("is xapp-1-A0-1234567890 valid?", True, id="slack-app-token"),
         pytest.param(f"my token is pls_{'a1B2' * 8}, ok?", True, id="polarsen-token"),
         pytest.param(f"Bearerpls_{'a1B2' * 8}", True, id="polarsen-token-glued-to-a-word"),
+        pytest.param(f"Bearersk-proj-{'a1B2' * 8}", True, id="openai-key-glued-to-a-word"),
+        pytest.param(f"Bearersk-ant-{'a1B2' * 8}", True, id="anthropic-key-glued-to-a-word"),
         pytest.param("who does the task-management-of-the-team?", False, id="hyphenated-task"),
         pytest.param("read the risk-assessment-for-2026-plan", False, id="hyphenated-risk"),
         pytest.param("what is the pls_ prefix for?", False, id="bare-prefix"),
@@ -327,6 +329,28 @@ def test_long_answer_is_remembered_after_shorter_ones(loop, monkeypatch):
 
     loop.run_until_complete(_run())
     assert len(asked) == 1
+
+
+def test_connection_opened_while_cancelled_is_closed(loop, monkeypatch):
+    """A connection that opens in the very step that cancels the app has no reader left to close it."""
+    slack = FakeSlack([[]], asyncio.Event())
+    client = SlackClient(APP_TOKEN, BOT_TOKEN, session=slack)
+    opened = client.open_socket
+
+    async def _run() -> None:
+        running = asyncio.create_task(SlackApp(client, PolarsenApi(_NoApi())).run(asyncio.Event()))
+
+        async def _open() -> SlackSocket:
+            socket = await opened()
+            loop.call_soon(running.cancel)
+            return socket
+
+        monkeypatch.setattr(client, "open_socket", _open)
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(running, timeout=5)
+
+    loop.run_until_complete(_run())
+    assert [socket.closed for socket in slack.sockets] == [True]
 
 
 def test_shutdown_wins_over_a_busy_socket(loop):

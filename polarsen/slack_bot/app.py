@@ -39,7 +39,9 @@ _DRAIN_TIMEOUT = 120.0
 _MAX_BACKOFF = 60.0
 _TRUNCATED = "\n_(answer cut short)_"
 # AI provider, Polarsen and Slack credentials; the lookbehind spares words such as "task-management"
-_SECRET_RE = re.compile(r"(?:(?<![A-Za-z0-9])sk-|xai-|gsk_|AIza|pls_)[\w-]{16,}|(?:xox[a-z]|xapp)-[\w-]{10,}", re.ASCII)
+_SECRET_RE = re.compile(
+    r"(?:(?<![A-Za-z0-9])sk-|sk-proj-|sk-ant-|xai-|gsk_|AIza|pls_)[\w-]{16,}|(?:xox[a-z]|xapp)-[\w-]{10,}", re.ASCII
+)
 _KEYS_HINT = "Add it from your terminal with `polarsen keys set <provider>`. Never paste an API key in Slack."
 
 _HELP = "\n".join(
@@ -56,19 +58,6 @@ _HELP = "\n".join(
 )
 
 type Reply = Callable[[str], Awaitable[None]]
-
-
-async def _unless_stopped[T](shutdown_event: asyncio.Event, work: Coroutine[object, object, T]) -> T | None:
-    """Return the result of work, or None when shutdown_event is set first, which cancels it."""
-    task, stop = asyncio.create_task(work), asyncio.create_task(shutdown_event.wait())
-    try:
-        await asyncio.wait({task, stop}, return_when=asyncio.FIRST_COMPLETED)
-        return task.result() if task.done() else None
-    finally:
-        stop.cancel()
-        task.cancel()
-        with contextlib.suppress(asyncio.CancelledError, Exception):
-            await task
 
 
 async def _wait_or_stop(shutdown_event: asyncio.Event, delay: float) -> bool:
@@ -122,7 +111,7 @@ class SlackApp:
             delay = backoff
             try:
                 # Opening can wait up to 30 s for Slack's rate limit, which would eat into the time left to answer
-                socket = await _unless_stopped(shutdown_event, self.client.open_socket())
+                socket = await self._open_socket(shutdown_event)
             except SlackRateLimit as exc:
                 delay = float(exc.retry_after)
                 logs.warning(f"Slack rate-limited the connection; retrying in {delay:.0f}s")
@@ -139,6 +128,23 @@ class SlackApp:
             if await _wait_or_stop(shutdown_event, delay):
                 break
         await self.drain()
+
+    async def _open_socket(self, shutdown_event: asyncio.Event) -> SlackSocket | None:
+        """Return a new connection, or None when shutdown_event is set first."""
+        opening, stop = asyncio.create_task(self.client.open_socket()), asyncio.create_task(shutdown_event.wait())
+        socket: SlackSocket | None = None
+        try:
+            await asyncio.wait({opening, stop}, return_when=asyncio.FIRST_COMPLETED)
+            if opening.done():
+                socket = opening.result()
+            return socket
+        finally:
+            stop.cancel()
+            if socket is None:
+                opening.cancel()
+                # Cancelled just as the connection opened: nobody else will close it
+                with contextlib.suppress(asyncio.CancelledError, Exception):
+                    await (await opening).close()
 
     async def drain(self) -> None:
         """Wait for the answers still being prepared, dropping those that miss the deadline."""
