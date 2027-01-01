@@ -1,8 +1,11 @@
+import datetime as dt
 import json
+from contextlib import nullcontext
 
 import pytest
 from tracktolib.pg_sync import fetch_all, insert_many, insert_one
 
+from polarsen.sources.base import ArchiveError, ArchiveMessage, ChatExport, ChatRef
 from tests.conftest import PG_URL
 from tests.data import gen_telegram_group, gen_user
 from tests.data.db import gen_chat
@@ -124,6 +127,48 @@ def test_reimport_requeues_chat_with_new_messages(status, new_message, expected,
     loop.run_until_complete(DbChat.set_is_processing(aengine, [chat_id]))
     loop.run_until_complete(DbChat.set_processing_done(aengine, [chat_id]))
     assert stored_status() == "done"
+
+
+@pytest.mark.parametrize(
+    "stored,new,expected",
+    [
+        pytest.param(
+            ["01-01 Ann: a", "01-01 Bob: b", "01-02 Ann: c"],
+            ["01-01 Ann: a", "01-01 Bob: b", "02-01 Ann: c", "02-13 Bob: d"],
+            pytest.raises(ArchiveError, match="shares too few messages"),
+            id="dates-read-in-the-other-order",
+        ),
+        pytest.param(
+            ["01-02 Ann: a", "01-03 Bob: b"],
+            ["01-02 Ann: a", "01-03 Bob: b", "01-03 Ann: c", "01-03 Bob: d", "01-03 Ann: e"],
+            nullcontext(5),
+            id="new-messages-in-the-last-minute",
+        ),
+        pytest.param(
+            ["02-03 Ann: a", "02-03 Ann: b", "03-02 Ann: c", "02-03 Bob: d", "03-02 Bob: e"],
+            ["02-03 Ann: a", "02-03 Ann: b", "03-02 Ann: c", "02-03 Rob: d", "03-02 Rob: e"],
+            nullcontext(7),
+            id="renamed-contact",
+        ),
+    ],
+)
+def test_newer_export_of_a_chat_without_id(stored, new, expected, loop, aengine, engine):
+    """A longer export is added to the chat, unless it reads the dates of the stored messages differently."""
+    from polarsen.db.chat import save_chat_export
+
+    def save(lines: list[str]) -> None:
+        messages = [
+            # "month-day sender: text", all at the same hour
+            ArchiveMessage(line, dt.datetime.strptime(f"2024-{line[:5]}", "%Y-%m-%d"), line[6:9], line[6:9], line[11:])
+            for line in lines
+        ]
+        export = ChatExport(ref=ChatRef("family", "Family", stable_code=False), messages=messages)
+        loop.run_until_complete(save_chat_export(aengine, export, created_by=USER["id"], chat_type_id=1))
+
+    save(stored)
+    with expected as nb_messages:
+        save(new)
+        assert len(fetch_all(engine, "SELECT id FROM general.chat_messages")) == nb_messages
 
 
 FAILED = {"status": "failed", "attempts": 5, "retry_after": None}
