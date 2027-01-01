@@ -156,18 +156,25 @@ def test_newer_export_of_a_chat_without_id(stored, new, expected, loop, aengine,
     """A longer export is added to the chat, unless it reads the dates of the stored messages differently."""
     from polarsen.db.chat import save_chat_export
 
-    def save(lines: list[str]) -> None:
+    def save(lines: list[str], second: int) -> None:
         messages = [
-            # "month-day sender: text", all at the same hour
-            ArchiveMessage(line, dt.datetime.strptime(f"2024-{line[:5]}", "%Y-%m-%d"), line[6:9], line[6:9], line[11:])
+            # "month-day sender: text", all in the same minute of the day
+            ArchiveMessage(
+                code=line,
+                sent_at=dt.datetime(2024, int(line[:2]), int(line[3:5]), 10, 0, second),
+                sender_code=line[6:9],
+                sender_name=line[6:9],
+                text=line[11:],
+            )
             for line in lines
         ]
         export = ChatExport(ref=ChatRef("family", "Family", stable_code=False), messages=messages)
         loop.run_until_complete(save_chat_export(aengine, export, created_by=USER["id"], chat_type_id=1))
 
-    save(stored)
+    # Android exports have no seconds, iPhone ones do
+    save(stored, second=0)
     with expected as nb_messages:
-        save(new)
+        save(new, second=42)
         assert len(fetch_all(engine, "SELECT id FROM general.chat_messages")) == nb_messages
 
 

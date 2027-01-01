@@ -372,7 +372,8 @@ class DBChatMessage(TableID):
                             -- Only a message of 1 January, 2 February... keeps its date in the other order
                             count(stored.code) FILTER (WHERE swapped_at IS DISTINCT FROM new.sent_at)  AS nb_same_order,
                             count(*) FILTER (WHERE stored.code IS NULL AND swapped_at <> new.sent_at
-                                AND swapped_at IN (SELECT sent_at FROM gone))                          AS nb_other_order,
+                                AND date_trunc('minute', swapped_at)
+                                    IN (SELECT date_trunc('minute', sent_at) FROM gone))                   AS nb_other_order,
                             (SELECT count(*) FROM gone)                                                AS nb_gone,
                             (SELECT count(*) FROM gone
                              WHERE sent_at BETWEEN (SELECT min(sent_at) FROM new)
