@@ -289,5 +289,6 @@ services:
     volumes:
       - ../polarsen:/app/polarsen
       - ../tests:/app/tests
+      - ../sql:/app/sql:ro
     profiles:
       - test

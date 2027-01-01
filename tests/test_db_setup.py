@@ -1,5 +1,6 @@
 import asyncio
 import os
+import uuid
 from contextlib import asynccontextmanager, nullcontext
 from pathlib import Path
 from unittest import mock
@@ -206,3 +207,76 @@ def test_migrate_up_validates_count_and_baseline(nb_migrations: int, baseline_re
         migrate_setup_mock.assert_awaited_once()
     else:
         migrate_setup_mock.assert_not_called()
+
+
+def test_several_chats_migration_round_trip_keeps_processed_uploads(engine, loop):
+    """Rolling the several-chats-per-upload migration back and forward keeps processed uploads valid and linked."""
+    from padmy.migration import migrate_down, migrate_up
+    from tracktolib.pg_sync import fetch_all, insert_many
+
+    from polarsen.env import MIGRATIONS_DIR
+    from polarsen.pg import get_conn
+    from tests.conftest import PG_URL
+    from tests.data.db import DEFAULT_DATETIME, gen_chat, gen_chat_upload, gen_user
+    from tests.utils import clean_pg_fn
+
+    clean_pg_fn(engine)
+    user = gen_user()
+    chats = sorted((gen_chat(created_by=user["id"]), gen_chat(created_by=user["id"])), key=lambda c: c["id"])
+    single = gen_chat_upload(user_id=user["id"], chat_id=chats[0]["id"], processed_at=DEFAULT_DATETIME)
+    several = {
+        **gen_chat_upload(user_id=user["id"], processed_at=DEFAULT_DATETIME, chat_type_id=1),
+        # More than an index entry can hold unhashed
+        "chat_codes": [uuid.uuid4().hex for _ in range(200)],
+    }
+    pending = gen_chat_upload(user_id=user["id"])
+    chosen = {**gen_chat_upload(user_id=user["id"], chat_type_id=1), "chat_codes": ["C1"]}
+    links = [{"upload_id": several["id"], "chat_id": chat["id"]} for chat in chats]
+    with engine.cursor() as cur:
+        insert_many(cur, "general.users", [user])
+        insert_many(cur, "general.chats", chats)
+        insert_many(cur, "general.chat_uploads", [single, pending])
+        insert_many(cur, "general.chat_uploads", [several, chosen])
+        insert_many(cur, "general.chat_upload_chats", [{"upload_id": single["id"], "chat_id": chats[0]["id"]}, *links])
+    engine.commit()
+
+    async def _migrate(direction: str) -> None:
+        async with get_conn(PG_URL, no_init=True) as conn:
+            if direction == "down":
+                newer = [f for f in MIGRATIONS_DIR.glob("*-up.sql") if f.name >= "1798821442-57c8ad5b-up.sql"]
+                await migrate_down(conn, MIGRATIONS_DIR, nb_migrations=len(newer))
+            else:
+                await migrate_up(conn, MIGRATIONS_DIR)
+
+    def _uploads() -> dict[int, int | None]:
+        rows = fetch_all(engine, "SELECT id, chat_id FROM general.chat_uploads")
+        engine.commit()
+        return {r["id"]: r["chat_id"] for r in rows}
+
+    try:
+        loop.run_until_complete(_migrate("down"))
+        # The previous schema wants a chat on every processed upload, and keeps chat types still in use
+        assert _uploads() == {
+            single["id"]: chats[0]["id"],
+            several["id"]: chats[0]["id"],
+            pending["id"]: None,
+            chosen["id"]: None,
+        }
+        # Its choice is lost, so it must not be imported whole
+        superseded = fetch_all(engine, "SELECT id FROM general.chat_uploads WHERE superseded")
+        assert [u["id"] for u in superseded] == [chosen["id"]]
+        types = fetch_all(engine, "SELECT internal_code FROM general.chat_types ORDER BY id")
+        assert [t["internal_code"] for t in types] == ["telegram", "slack"]
+        engine.commit()
+    finally:
+        loop.run_until_complete(_migrate("up"))
+
+    links_db = fetch_all(engine, "SELECT upload_id, chat_id FROM general.chat_upload_chats")
+    assert {(r["upload_id"], r["chat_id"]) for r in links_db} == {
+        (single["id"], chats[0]["id"]),
+        (several["id"], chats[0]["id"]),
+    }
+    types = fetch_all(engine, "SELECT internal_code FROM general.chat_types ORDER BY id")
+    assert [t["internal_code"] for t in types] == ["telegram", "slack", "whatsapp"]
+    engine.commit()
+    clean_pg_fn(engine)

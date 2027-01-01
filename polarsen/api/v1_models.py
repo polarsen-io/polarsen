@@ -217,12 +217,20 @@ class V1SavedDiscussions(BaseModel):
 class V1UploadStatus(BaseModel):
     file_id: int = Field(gt=0, description="Unique upload record identifier")
     filename: str = Field(min_length=1, description="Sanitized filename of the uploaded export")
-    chat_id: int | None = Field(default=None, gt=0, description="Linked chat ID once ingestion creates/updates a chat")
+    chat_id: int | None = Field(
+        default=None, gt=0, description="Linked chat ID once ingestion creates/updates exactly one visible chat"
+    )
+    chat_ids: list[PositiveId] = Field(
+        default_factory=list, max_length=200_000, description="IDs of the chats this upload created or updated"
+    )
     chat_type: str = Field(min_length=1, description="Source platform name for the uploaded export")
     status: Literal["pending", "processed", "failed"] = Field(description="Current background ingestion status")
     error_count: int = Field(ge=0, description="Number of failed ingestion attempts for this upload")
     created_at: dt.datetime = Field(description="UTC timestamp when the export was uploaded")
     processed_at: dt.datetime | None = Field(description="UTC timestamp when ingestion completed, if processed")
+    error: str | None = Field(
+        default=None, max_length=999, description="Reason of the last failed ingestion when the export is unreadable"
+    )
 
 
 class V1KeysStatus(BaseModel):

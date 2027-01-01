@@ -1,11 +1,16 @@
+import asyncio
 import textwrap
+from collections.abc import Sequence
 from enum import Enum
 
 import asyncpg
 import msgspec
+from starlette import status
 
 from polarsen import env
 from polarsen.db.crypto import decrypt_api_keys
+from polarsen.sources import MULTI_CHAT_SOURCES, ChatChoiceError, choose_chats, get_source
+from polarsen.sources.base import ArchiveError
 from .models import ChatOverview, ChatUpload, User
 
 __all__ = (
@@ -15,7 +20,12 @@ __all__ = (
     "get_user",
     "get_user_chats",
     "check_32_bit",
+    "resolve_upload_chat_codes",
 )
+
+# Bounds of the conversation list returned with a refused choice
+_MAX_LISTED_CHATS = 50
+_MAX_LISTED_NAME_LENGTH = 80
 
 
 def check_32_bit(n):
@@ -74,6 +84,48 @@ class APIException(Exception):
         self.error_code = error_code.value
         self.headers = kwargs.pop("headers", None)
         self.payload = kwargs
+
+
+async def resolve_upload_chat_codes(
+    chat_type: str, content: bytes, filename: str, chats: Sequence[str] | None
+) -> list[str] | None:
+    """Return the codes of the conversations to import, or None when the source has one conversation per file."""
+    source = get_source(chat_type)
+    if source is None:
+        raise APIException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            reason=f"Importing {chat_type!r} exports is not supported yet",
+            error_code=ErrorCode.invalid_value,
+        )
+    if chat_type not in MULTI_CHAT_SOURCES:
+        if chats:
+            raise APIException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                reason=f"A {chat_type!r} export holds one conversation: 'chats' is not supported",
+                error_code=ErrorCode.invalid_value,
+            )
+        return None
+    try:
+        # Reading the ZIP index is CPU-bound
+        refs = await asyncio.to_thread(source.list_chats, content, filename)
+        return choose_chats(refs, chats)
+    except ChatChoiceError as exc:
+        listed = [
+            {"code": ref.code, "name": ref.name[:_MAX_LISTED_NAME_LENGTH]} for ref in exc.available[:_MAX_LISTED_CHATS]
+        ]
+        raise APIException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            reason=str(exc),
+            error_code=ErrorCode.invalid_value,
+            available_chats=listed,
+            available_chats_total=len(exc.available),
+        ) from exc
+    except ArchiveError as exc:
+        raise APIException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            reason=str(exc),
+            error_code=ErrorCode.invalid_file,
+        ) from exc
 
 
 _GET_USER_CHATS_QUERY = textwrap.dedent(

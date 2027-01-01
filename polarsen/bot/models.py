@@ -233,15 +233,20 @@ class V1TokenInfo(TypedDict):
     created_at: str
 
 
+type ChatId = int
+
+
 class V1UploadStatus(TypedDict):
     file_id: int
     filename: str
     chat_id: NotRequired[int | None]
+    chat_ids: NotRequired[list[ChatId]]
     chat_type: str
     status: Literal["pending", "processed", "failed"]
     error_count: int
     created_at: str
     processed_at: str | None
+    error: NotRequired[str | None]
 
 
 class V1UserInfo(TypedDict):

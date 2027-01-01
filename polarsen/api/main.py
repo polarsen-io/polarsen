@@ -32,11 +32,12 @@ from .models import (
     SourcedAskQuestion,
     SourcedEmbeddingResult,
     Status,
+    UploadChatChoice,
     User,
 )
 from .mcp import lifespan_mcp, mcp_router
 from .mini_app import mini_app_router
-from .utils import APIException, ErrorCode, get_user
+from .utils import APIException, ErrorCode, get_user, resolve_upload_chat_codes
 from .v1 import v1 as v1_router
 
 
@@ -236,6 +237,11 @@ async def _upload_chat(
     mime_type: str,
     chat_type: ChatType,
     chat_id: int | None = None,
+    chats: list[UploadChatChoice] | None = Query(
+        default=None,
+        max_length=1000,
+        description="Conversations to import from an export holding several (code or name), or * for all",
+    ),
     conn=Depends(get_conn),
     s3=Depends(get_s3_client),
     session=Depends(get_client),
@@ -283,6 +289,7 @@ async def _upload_chat(
             error_code=ErrorCode.invalid_token,
         )
     chat_type_id = _chat_type["id"]
+    chat_codes = await resolve_upload_chat_codes(chat_type, content, filename, chats)
     bucket = env.CHAT_UPLOADS_S3_BUCKET
     if not bucket:
         raise ValueError("CHAT_UPLOADS_S3_BUCKET must be set")
@@ -307,7 +314,9 @@ async def _upload_chat(
                 file_path=file_path,
                 file_size=content_length,
                 chat_type_id=chat_type_id,
+                chat_codes=chat_codes,
             )
+            await chat_upload.supersede_failed(conn, max_retries=env.MAX_INGESTION_RETRIES)
             try:
                 file_id = await chat_upload.save(conn)
             except asyncpg.UniqueViolationError:

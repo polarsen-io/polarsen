@@ -1,6 +1,6 @@
 import datetime as dt
-from collections.abc import Iterator, Sequence
-from dataclasses import dataclass, field
+from collections.abc import Collection, Iterable, Iterator, Sequence
+from dataclasses import dataclass, field, replace
 from itertools import batched
 from typing import Self
 
@@ -11,6 +11,8 @@ from tracktolib.pg import insert_many, PGConflictQuery, insert_returning
 from polarsen import env
 from polarsen.common.utils import AISource
 from polarsen.logs import logs
+from polarsen.sources import CHAT_TYPE_IDS, MULTI_CHAT_SOURCES
+from polarsen.sources.base import ArchiveError, ArchiveMessage, ChatExport, ChatRef
 from .utils import TableID
 
 __all__ = (
@@ -23,8 +25,14 @@ __all__ = (
     "ChatBusyError",
     "DbChat",
     "ChatUpload",
+    "ChatUploadChat",
+    "MAX_MESSAGE_LENGTH",
     "check_access_to_chat",
+    "save_chat_export",
 )
+
+# Same as the check on general.chat_messages.message; a longer message is cut, not refused
+MAX_MESSAGE_LENGTH = 40_000
 
 
 async def check_access_to_chat(conn: asyncpg.Connection, chat_id: int, user_id: int) -> bool:
@@ -139,6 +147,12 @@ class DbChat(TableID):
         )
         _data = await conn.fetch(query, created_by, chat_type_id, internal_codes)
         return {x["internal_code"]: x["id"] for x in _data}
+
+    @staticmethod
+    async def lock_import(conn: asyncpg.Connection, internal_code: str, *, created_by: int, chat_type_id: int) -> None:
+        """Hold other imports of the owner's chat until the transaction ends, whether or not the chat exists yet."""
+        lock_key = f"{created_by}:{chat_type_id}:{internal_code}"
+        await conn.execute("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", lock_key)
 
     @staticmethod
     async def get_user_ids(conn: asyncpg.Connection, chat_ids: list[int]) -> dict[int, int]:
@@ -338,6 +352,47 @@ class DBChatMessage(TableID):
         )
 
     @staticmethod
+    async def is_other_chat(conn: asyncpg.Connection, messages: Iterable[ArchiveMessage], *, chat_id: int) -> bool:
+        """
+        Return whether the chat holds messages but shares too few with messages, over the period these cover,
+        or holds them under dates read in the other day/month order.
+        """
+        dates = {_strip_nul(message.code): message.sent_at for message in messages}
+        if not dates:
+            return False
+        # Two chats can hold the same short text in the same minute: ask for most of them, and two when there are two
+        return await conn.fetchval(
+            """
+            WITH new AS (SELECT * FROM unnest($2::text[], $3::timestamptz[], $4::timestamptz[]) AS n(code, sent_at, swapped_at)),
+                 stored AS (SELECT internal_code AS code, sent_at FROM general.chat_messages WHERE chat_id = $1),
+                 gone AS (SELECT sent_at FROM stored WHERE NOT EXISTS (SELECT FROM new WHERE new.code = stored.code)),
+                 compared AS (
+                     SELECT count(*)                                                                   AS nb_new,
+                            count(stored.code)                                                         AS nb_shared,
+                            -- Only a message of 1 January, 2 February... keeps its date in the other order
+                            count(stored.code) FILTER (WHERE swapped_at IS DISTINCT FROM new.sent_at)  AS nb_same_order,
+                            count(*) FILTER (WHERE stored.code IS NULL AND swapped_at <> new.sent_at
+                                AND date_trunc('minute', swapped_at)
+                                    IN (SELECT date_trunc('minute', sent_at) FROM gone))                   AS nb_other_order,
+                            (SELECT count(*) FROM gone)                                                AS nb_gone,
+                            (SELECT count(*) FROM gone
+                             WHERE sent_at BETWEEN (SELECT min(sent_at) FROM new)
+                                       AND (SELECT max(sent_at) FROM new))                             AS nb_gone_in_period
+                     FROM new
+                              LEFT JOIN stored ON stored.code = new.code)
+            SELECT nb_shared + nb_gone > 0
+               AND (nb_shared <= nb_gone_in_period
+                   OR nb_shared < LEAST(2, nb_shared + nb_gone, nb_new)
+                   OR nb_other_order > nb_same_order)
+            FROM compared
+            """,
+            chat_id,
+            list(dates),
+            list(dates.values()),
+            [_swap_day_and_month(sent_at) for sent_at in dates.values()],
+        )
+
+    @staticmethod
     async def count(conn: asyncpg.Connection, *, chat_id: int) -> int:
         """Number of messages stored for the chat."""
         return await conn.fetchval("SELECT count(*) FROM general.chat_messages WHERE chat_id = $1", chat_id)
@@ -394,31 +449,27 @@ class TelegramMessage(msgspec.Struct, gc=False):
             return self.text
         return " ".join(part if isinstance(part, str) else part.text for part in self.text)
 
-    def to_db_message(self, chat_id: int, chat_user_id: int, reply_to_chat_id: int | None = None) -> DBChatMessage:
+    def to_archive_message(self) -> ArchiveMessage:
         if self.message_date is None:
             raise ValueError(f"Telegram message {self.message_id} has no date")
-        reply_code = (
-            str(self.reply_to_message_id)
-            if self.reply_to_message_id is not None and self.reply_to_message_id != self.message_id
-            else None
-        )
-        return DBChatMessage(
-            chat_id=chat_id,
-            internal_code=str(self.message_id),
+        return ArchiveMessage(
+            code=str(self.message_id),
             sent_at=self.message_date,
-            message=self.plain_text,
-            chat_user_id=chat_user_id,
-            reply_to_id=reply_to_chat_id,
-            reply_to_internal_code=reply_code,
+            sender_code=str(self.from_user_id),
+            sender_name=self.from_user or "",
+            text=self.plain_text,
+            reply_to_code=str(self.reply_to_message_id) if self.reply_to_message_id is not None else None,
         )
 
-    def to_db_user(self, chat_id: int) -> DBChatUser:
-        return DBChatUser(
-            chat_id=chat_id,
-            internal_code=str(self.from_user_id),
-            username=self.from_user or "",
-            chat_source_id=CHAT_SOURCE_MAPPING["telegram"],
-        )
+
+@dataclass(frozen=True, slots=True)
+class _TelegramArchiveMessages:
+    """Messages converted while they are read, so that a large export is not held twice."""
+
+    messages: Sequence[TelegramMessage]
+
+    def __iter__(self) -> Iterator[ArchiveMessage]:
+        return (m.to_archive_message() for m in self.messages)
 
 
 class TelegramGroup(msgspec.Struct):
@@ -442,108 +493,172 @@ class TelegramGroup(msgspec.Struct):
         group.messages = kept
         return group
 
-    def to_db_chat(self, created_by: int) -> DbChat:
-        return DbChat(
-            internal_code=str(self.group_id),
-            name=self.name or DELETED_CHAT_NAME,
-            created_by=created_by,
-            chat_type_id=CHAT_SOURCE_MAPPING["telegram"],
+    def to_export(self) -> ChatExport:
+        """Return the group as a source-neutral export."""
+        return ChatExport(
+            ref=ChatRef(code=str(self.group_id), name=self.name or DELETED_CHAT_NAME),
+            messages=_TelegramArchiveMessages(self.messages),
         )
 
     async def save(self, conn: asyncpg.Connection, created_by: int) -> int:
         """Save the group, its senders, messages, and in-archive replies for created_by."""
-        source_id = CHAT_SOURCE_MAPPING["telegram"]
-        db_chat = self.to_db_chat(created_by=created_by)
-        await DbChat.bulk_save(conn, [db_chat])
-        chat_ids = await DbChat.get_ids(conn, [db_chat.internal_code], created_by=created_by, chat_type_id=source_id)
-        chat_id = chat_ids[str(self.group_id)]
-
-        chat_users: dict[str | int | None, DBChatUser] = {}
-        for m in self.messages:
-            if m.from_user or m.from_user_id not in chat_users:
-                chat_users[m.from_user_id] = m.to_db_user(chat_id=chat_id)
-        if chat_users:
-            logs.info(f"Saving {len(chat_users)} chat users")
-            await DBChatUser.bulk_save(conn, list(chat_users.values()))
-
-        # Link only the archive owner (chat_user_id stays NULL if the owner never posted)
-        await conn.execute(
-            """
-            INSERT INTO general.user_chats (user_id, chat_id, chat_user_id)
-            SELECT u.id, $2, cu.id
-            FROM general.users u
-            LEFT JOIN general.chat_users cu
-                ON cu.chat_id = $2
-               AND cu.chat_source_id = $3
-               AND cu.internal_code = u.telegram_id
-            WHERE u.id = $1
-            ON CONFLICT (user_id, chat_id) DO UPDATE
-                SET chat_user_id = COALESCE(EXCLUDED.chat_user_id, general.user_chats.chat_user_id)
-            """,
-            created_by,
-            chat_id,
-            source_id,
+        return await save_chat_export(
+            conn, self.to_export(), created_by=created_by, chat_type_id=CHAT_SOURCE_MAPPING["telegram"]
         )
 
-        if not chat_users:
-            logs.warning("No chat users to save, skipping")
-            return chat_id
 
-        db_users = await DBChatUser.get_ids(
-            conn, [x.internal_code for x in chat_users.values()], chat_id=chat_id, chat_source_id=source_id
-        )
-        chat_user_ids = {m.internal_code: db_users[m.internal_code] for m in chat_users.values()}
+def _strip_nul(value: str) -> str:
+    # PostgreSQL text cannot hold NUL
+    return value.replace("\x00", "") if "\x00" in value else value
 
-        nb_before = await DBChatMessage.count(conn, chat_id=chat_id)
-        logs.info(f"Saving {len(self.messages)} chat messages")
-        for batch in batched(self.messages, MESSAGES_BATCH_SIZE):
-            await DBChatMessage.bulk_save(
+
+def _swap_day_and_month(moment: dt.datetime) -> dt.datetime | None:
+    return moment.replace(month=moment.day, day=moment.month) if moment.day <= 12 else None
+
+
+def _storable_message(message: ArchiveMessage) -> ArchiveMessage:
+    """Return the message without NUL characters and cut to the stored length."""
+    return replace(
+        message,
+        code=_strip_nul(message.code),
+        sender_code=_strip_nul(message.sender_code),
+        sender_name=_strip_nul(message.sender_name),
+        text=_strip_nul(message.text)[:MAX_MESSAGE_LENGTH],
+        reply_to_code=_strip_nul(message.reply_to_code) if message.reply_to_code is not None else None,
+    )
+
+
+async def save_chat_export(
+    conn: asyncpg.Connection,
+    export: ChatExport,
+    *,
+    created_by: int,
+    chat_type_id: int,
+) -> int:
+    """
+    Save one conversation of any source for created_by: chat, senders, owner link, messages and replies.
+    Call it in a transaction: the chat is locked until it ends.
+    """
+    code, name = _strip_nul(export.ref.code), _strip_nul(export.ref.name)
+    await DbChat.lock_import(conn, code, created_by=created_by, chat_type_id=chat_type_id)
+    # A code derived from the chat name can belong to another chat: only merge when the two share their messages
+    if not export.ref.stable_code:
+        existing = await DbChat.get_ids(conn, [code], created_by=created_by, chat_type_id=chat_type_id)
+        if code in existing and await DBChatMessage.is_other_chat(conn, export.messages, chat_id=existing[code]):
+            raise ArchiveError(
+                f"Another chat named {name[:100]!r} already exists and shares too few messages with this one: "
+                "rename the file, or the folder of a Slack channel, to import it as a separate chat"
+            )
+
+    await DbChat.bulk_save(
+        conn, [DbChat(internal_code=code, name=name, created_by=created_by, chat_type_id=chat_type_id)]
+    )
+    chat_ids = await DbChat.get_ids(conn, [code], created_by=created_by, chat_type_id=chat_type_id)
+    chat_id = chat_ids[code]
+
+    nb_before = await DBChatMessage.count(conn, chat_id=chat_id)
+    nb_messages = nb_cut = 0
+    # A sender renamed during the export keeps its latest name
+    names: dict[str, str] = {}
+    chat_user_ids: dict[str, int] = {}
+    for batch in batched(export.messages, MESSAGES_BATCH_SIZE):
+        nb_messages += len(batch)
+        nb_cut += sum(len(m.text) > MAX_MESSAGE_LENGTH for m in batch)
+        messages = [_storable_message(m) for m in batch]
+        renamed: dict[str, str] = {}
+        for m in messages:
+            if m.sender_code not in names or (m.sender_name and m.sender_name != names[m.sender_code]):
+                names[m.sender_code] = renamed[m.sender_code] = m.sender_name
+        if renamed:
+            await DBChatUser.bulk_save(
                 conn,
-                [m.to_db_message(chat_user_id=chat_user_ids[str(m.from_user_id)], chat_id=chat_id) for m in batch],
+                [
+                    DBChatUser(chat_id=chat_id, internal_code=sender, username=username, chat_source_id=chat_type_id)
+                    for sender, username in renamed.items()
+                ],
             )
-
-        if await DBChatMessage.count(conn, chat_id=chat_id) > nb_before:
-            await DbChat.set_has_new_messages(conn, chat_id)
-
-        # Resolve any pending reply links in this archive (including out-of-order parent arrivals)
-        await conn.execute(
-            """
-            UPDATE general.chat_messages child
-            SET reply_to_id = parent.id
-            FROM general.chat_messages parent
-            WHERE child.chat_id = $1
-              AND child.reply_to_id IS NULL
-              AND child.reply_to_internal_code IS NOT NULL
-              AND parent.chat_id = $1
-              AND parent.internal_code = child.reply_to_internal_code
-              AND parent.id <> child.id
-            """,
-            chat_id,
+            chat_user_ids |= await DBChatUser.get_ids(conn, list(renamed), chat_id=chat_id, chat_source_id=chat_type_id)
+        await DBChatMessage.bulk_save(
+            conn,
+            [
+                DBChatMessage(
+                    chat_id=chat_id,
+                    internal_code=m.code,
+                    sent_at=m.sent_at,
+                    message=m.text,
+                    chat_user_id=chat_user_ids[m.sender_code],
+                    reply_to_internal_code=m.reply_to_code if m.reply_to_code != m.code else None,
+                )
+                for m in messages
+            ],
         )
-        # Break any multi-message reply cycles within this archive so recursive thread views stay complete
-        await conn.execute(
-            """
-            WITH RECURSIVE walk(start_id, curr_id, hit_start, path) AS (
-                SELECT id, reply_to_id, FALSE, ARRAY[id]
-                FROM general.chat_messages
-                WHERE chat_id = $1 AND reply_to_id IS NOT NULL
-                UNION ALL
-                SELECT w.start_id, m.reply_to_id, m.reply_to_id = w.start_id, w.path || m.id
-                FROM walk w
-                JOIN general.chat_messages m
-                    ON m.chat_id = $1 AND m.id = w.curr_id AND m.reply_to_id IS NOT NULL
-                WHERE NOT w.hit_start AND NOT (m.id = ANY(w.path))
-            )
-            UPDATE general.chat_messages
-            SET reply_to_id = NULL,
-                reply_to_internal_code = NULL
-            WHERE chat_id = $1
-              AND id IN (SELECT start_id FROM walk WHERE hit_start)
-            """,
-            chat_id,
-        )
+    logs.info(f"Saved {nb_messages} messages from {len(names)} senders in chat {chat_id}")
+    if nb_cut:
+        logs.warning(f"Cut {nb_cut} messages of chat {chat_id} to {MAX_MESSAGE_LENGTH} characters")
 
-        return chat_id
+    # Link only the archive owner (chat_user_id stays NULL if the owner never posted or is not a Telegram sender)
+    await conn.execute(
+        """
+        INSERT INTO general.user_chats (user_id, chat_id, chat_user_id)
+        SELECT u.id, $2, cu.id
+        FROM general.users u
+        LEFT JOIN general.chat_users cu
+            ON cu.chat_id = $2
+           AND cu.chat_source_id = $3
+           AND cu.internal_code = u.telegram_id
+           AND $4
+        WHERE u.id = $1
+        ON CONFLICT (user_id, chat_id) DO UPDATE
+            SET chat_user_id = COALESCE(EXCLUDED.chat_user_id, general.user_chats.chat_user_id)
+        """,
+        created_by,
+        chat_id,
+        chat_type_id,
+        chat_type_id == CHAT_SOURCE_MAPPING["telegram"],
+    )
+
+    if await DBChatMessage.count(conn, chat_id=chat_id) > nb_before:
+        await DbChat.set_has_new_messages(conn, chat_id)
+
+    # Resolve any pending reply links in this archive (including out-of-order parent arrivals)
+    await conn.execute(
+        """
+        UPDATE general.chat_messages child
+        SET reply_to_id = parent.id
+        FROM general.chat_messages parent
+        WHERE child.chat_id = $1
+          AND child.reply_to_id IS NULL
+          AND child.reply_to_internal_code IS NOT NULL
+          AND parent.chat_id = $1
+          AND parent.internal_code = child.reply_to_internal_code
+          AND parent.id <> child.id
+        """,
+        chat_id,
+    )
+    # Break any multi-message reply cycles within this archive so recursive thread views stay complete
+    await conn.execute(
+        """
+        WITH RECURSIVE walk(start_id, curr_id, hit_start, path) AS (
+            SELECT id, reply_to_id, FALSE, ARRAY[id]
+            FROM general.chat_messages
+            WHERE chat_id = $1 AND reply_to_id IS NOT NULL
+            UNION ALL
+            SELECT w.start_id, m.reply_to_id, m.reply_to_id = w.start_id, w.path || m.id
+            FROM walk w
+            JOIN general.chat_messages m
+                ON m.chat_id = $1 AND m.id = w.curr_id AND m.reply_to_id IS NOT NULL
+            WHERE NOT w.hit_start AND NOT (m.id = ANY(w.path))
+        )
+        UPDATE general.chat_messages
+        SET reply_to_id = NULL,
+            reply_to_internal_code = NULL
+        WHERE chat_id = $1
+          AND id IN (SELECT start_id FROM walk WHERE hit_start)
+        """,
+        chat_id,
+    )
+
+    return chat_id
 
 
 class ChatBusyError(Exception):
@@ -552,7 +667,10 @@ class ChatBusyError(Exception):
 
 @dataclass(frozen=True)
 class ChatArchive:
-    """An owner's chat to delete, with the uploads to erase: its own, and failed ones that could be about it."""
+    """
+    An owner's chat to delete, with the uploads to erase: its own, and failed ones that could be about it.
+    An export that can hold several chats goes with any of them, whichever were imported: the other chats stay.
+    """
 
     chat_id: int
     created_by: int
@@ -564,12 +682,12 @@ class ChatArchive:
         """Return an owner's chat, or None if they have no such chat; nothing can write to it until the transaction ends."""
         if not conn.is_in_transaction():
             raise RuntimeError("ChatArchive.load must be called in a transaction")
-        found = await conn.fetchval(
-            "SELECT id FROM general.chats WHERE id = $1 AND created_by = $2 AND NOT quarantined FOR UPDATE",
+        chat_type_id = await conn.fetchval(
+            "SELECT chat_type_id FROM general.chats WHERE id = $1 AND created_by = $2 AND NOT quarantined FOR UPDATE",
             chat_id,
             created_by,
         )
-        if found is None:
+        if chat_type_id is None:
             return None
         # Not linked to a chat until processed: any of the owner's uploads could be about this one
         if await conn.fetchval(
@@ -578,7 +696,7 @@ class ChatArchive:
                            FROM general.chat_uploads
                            WHERE user_id = $1
                              AND processed_at IS NULL
-                             AND (claimed_at IS NOT NULL OR error_count < $2))
+                             AND (claimed_at IS NOT NULL OR (error_count < $2 AND NOT superseded)))
             """,
             created_by,
             env.MAX_INGESTION_RETRIES,
@@ -589,13 +707,17 @@ class ChatArchive:
             SELECT id, file_path
             FROM general.chat_uploads
             WHERE chat_id = $1
-               OR (user_id = $2 AND processed_at IS NULL AND claimed_at IS NULL AND error_count >= $3)
+               OR id IN (SELECT upload_id FROM general.chat_upload_chats WHERE chat_id = $1)
+               OR (user_id = $2 AND processed_at IS NULL AND claimed_at IS NULL AND (error_count >= $3 OR superseded))
+               OR (user_id = $2 AND processed_at IS NOT NULL AND chat_type_id = $4 AND $4 = ANY($5::bigint[]))
             ORDER BY id
             FOR UPDATE
             """,
             chat_id,
             created_by,
             env.MAX_INGESTION_RETRIES,
+            chat_type_id,
+            [CHAT_TYPE_IDS[source] for source in MULTI_CHAT_SOURCES],
         )
         return cls(
             chat_id,
@@ -632,6 +754,8 @@ class ChatUpload(TableID):
     file_path: str
     chat_type_id: int
     processed_at: dt.datetime | None = None
+    # Conversations chosen at upload time, as sorted source codes; None imports every conversation of the file
+    chat_codes: list[str] | None = None
 
     @property
     def data(self) -> dict:
@@ -643,6 +767,7 @@ class ChatUpload(TableID):
             "file_size": self.file_size,
             "file_path": self.file_path,
             "chat_type_id": self.chat_type_id,
+            "chat_codes": self.chat_codes,
         }
 
     async def save(self, conn: asyncpg.Connection) -> int:
@@ -653,6 +778,27 @@ class ChatUpload(TableID):
         self._created_at = _data["created_at"]
         return _data["id"]
 
+    async def supersede_failed(self, conn: asyncpg.Connection, *, max_retries: int) -> int:
+        """Supersede the owner's definitively failed uploads of the same bytes and choice, so they can be sent again."""
+        result = await conn.execute(
+            """
+            UPDATE general.chat_uploads
+            SET superseded = TRUE
+            WHERE user_id = $1
+              AND md5 = $2
+              AND COALESCE(chat_codes, '{}'::text[]) = COALESCE($3::text[], '{}'::text[])
+              AND NOT superseded
+              AND processed_at IS NULL
+              AND claimed_at IS NULL
+              AND error_count >= $4
+            """,
+            self.user_id,
+            self.md5,
+            self.chat_codes,
+            max_retries,
+        )
+        return int(result.split()[-1])
+
     @staticmethod
     async def count_pending(conn: asyncpg.Connection, *, max_retries: int) -> int:
         """Count the uploads a worker can claim."""
@@ -662,6 +808,7 @@ class ChatUpload(TableID):
             FROM general.chat_uploads
             WHERE processed_at IS NULL
               AND claimed_at IS NULL
+              AND NOT superseded
               AND error_count < $1
             """,
             max_retries,
@@ -685,6 +832,7 @@ class ChatUpload(TableID):
                     FROM general.chat_uploads
                     WHERE processed_at IS NULL
                       AND claimed_at IS NULL
+                      AND NOT superseded
                       AND error_count < $1
                       AND id <> ALL($2::bigint[])
                     ORDER BY created_at
@@ -702,7 +850,7 @@ class ChatUpload(TableID):
                         AND running.claimed_at IS NOT NULL
                         AND (running.error_count > 0 OR n.error_count > 0)
                   )
-                RETURNING cu.id, cu.file_path, cu.chat_type_id, cu.claimed_at, cu.user_id AS uploaded_by,
+                RETURNING cu.id, cu.file_path, cu.filename, cu.chat_codes, cu.chat_type_id, cu.claimed_at, cu.user_id AS uploaded_by,
                     (SELECT c.internal_code FROM general.chat_types c WHERE c.id = cu.chat_type_id) AS chat_source
                 """,
                 max_retries,
@@ -734,6 +882,7 @@ class ChatUpload(TableID):
             UPDATE general.chat_uploads cu
             SET error_count = cu.error_count + 1,
                 error_at = NOW(),
+                error_message = NULL,
                 claimed_at = NULL
             FROM abandoned a
             WHERE cu.id = a.id
@@ -744,33 +893,64 @@ class ChatUpload(TableID):
         return [r["id"] for r in records]
 
     @staticmethod
-    async def mark_processed(conn: asyncpg.Connection, chat_id: int, upload_id: int) -> None:
+    async def mark_processed(conn: asyncpg.Connection, upload_id: int, chat_ids: Collection[int]) -> None:
+        """Mark the upload as processed and link it to the chats it produced."""
+        unique_ids = sorted(set(chat_ids))
+        # chat_id is kept for the previous release, which only knows one chat per upload
         await conn.execute(
             """
-            UPDATE general.chat_uploads 
+            UPDATE general.chat_uploads
             SET processed_at = NOW(),
                 claimed_at = NULL,
-                chat_id = $2
+                chat_id = $2,
+                error_message = NULL
             WHERE id = $1
-                """,
+            """,
             upload_id,
-            chat_id,
+            unique_ids[0] if len(unique_ids) == 1 else None,
         )
+        await ChatUploadChat.bulk_save(conn, upload_id=upload_id, chat_ids=unique_ids)
 
     @staticmethod
-    async def mark_error(conn: asyncpg.Connection, upload_id: int) -> int:
-        """Record a failed ingestion attempt and return the new error count."""
+    async def mark_error(
+        conn: asyncpg.Connection, upload_id: int, *, message: str | None = None, final_count: int | None = None
+    ) -> int:
+        """Record a failed ingestion attempt and return the new error count, at least final_count when given."""
         error_count = await conn.fetchval(
             """
             UPDATE general.chat_uploads
-            SET error_count = error_count + 1,
+            SET error_count = GREATEST(error_count + 1, COALESCE($3, 0)),
                 error_at = NOW(),
+                error_message = LEFT($2, 999),
                 claimed_at = NULL
             WHERE id = $1
             RETURNING error_count
             """,
             upload_id,
+            message,
+            final_count,
         )
         if error_count is None:
             raise ValueError(f"Chat upload {upload_id} not found")
         return error_count
+
+
+@dataclass(frozen=True, slots=True)
+class ChatUploadChat:
+    """Dataclass mapping actions and rows for general.chat_upload_chats."""
+
+    upload_id: int
+    chat_id: int
+
+    @staticmethod
+    async def bulk_save(conn: asyncpg.Connection, *, upload_id: int, chat_ids: Collection[int]) -> None:
+        """Link an upload to the chats it produced."""
+        await conn.execute(
+            """
+            INSERT INTO general.chat_upload_chats (upload_id, chat_id)
+            SELECT $1, UNNEST($2::bigint[])
+            ON CONFLICT DO NOTHING
+            """,
+            upload_id,
+            list(chat_ids),
+        )

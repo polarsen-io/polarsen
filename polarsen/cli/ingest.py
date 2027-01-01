@@ -8,10 +8,12 @@ import niquests
 from rich.progress import track
 
 from polarsen import env
-from polarsen.db import ChatUpload, TelegramGroup
+from polarsen.db import ChatUpload, save_chat_export
 from polarsen.db.utils import error_text
 from polarsen.logs import logs
 from polarsen.s3_utils import s3_get_object
+from polarsen.sources import get_source
+from polarsen.sources.base import ArchiveError
 
 # Seconds before a stuck upload counts as failed; the retry of a failed one holds up the queue
 UPLOAD_TIMEOUT = 15 * 60
@@ -24,12 +26,6 @@ def _redact_urls(message: str) -> str:
     return _URL_RE.sub("[URL REDACTED]", message)
 
 
-async def _lock_chat_ingest(conn: asyncpg.Connection, owner_id: int, chat_type_id: int, internal_code: str) -> None:
-    """Serialize concurrent uploads of the same owner's archive."""
-    lock_key = f"{owner_id}:{chat_type_id}:{internal_code}"
-    await conn.execute("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", lock_key)
-
-
 async def _process_upload(
     client: niquests.AsyncSession,
     conn: asyncpg.Connection,
@@ -39,37 +35,54 @@ async def _process_upload(
     bucket: str,
     max_retries: int,
     logger: logging.Logger | logging.LoggerAdapter,
-) -> int | None:
-    """Ingest a claimed upload and return its chat id, or record the failed attempt and return None."""
+) -> list[int]:
+    """Ingest a claimed upload and return its chat ids, or record the failed attempt and return none."""
     upload_id, file_path = upload["id"], upload["file_path"]
     async with conn.transaction():
         if not await ChatUpload.lock_claim(conn, upload_id, upload["claimed_at"]):
             logger.warning(f"Chat upload {upload_id} was claimed by another worker, skipping")
-            return None
+            return []
         try:
-            # Savepoint: a failure rolls the chat back but keeps the lock on the upload
+            # Savepoint: a failure rolls all its chats back but keeps the lock on the upload
             async with asyncio.timeout(UPLOAD_TIMEOUT), conn.transaction():
-                if upload["chat_source"] != "telegram":
+                source = get_source(upload["chat_source"]) if upload["chat_source"] else None
+                if source is None:
                     raise ValueError(f"Unsupported chat source {upload['chat_source']!r}")
                 export = await s3_get_object(s3=s3_client, client=client, bucket=bucket, key=file_path)
                 if export is None:
                     raise FileNotFoundError(f"Failed to fetch the file of chat upload {upload_id} from S3")
-                group = TelegramGroup.load(export)
-                del export  # as large as the parsed messages
-                await _lock_chat_ingest(conn, upload["uploaded_by"], upload["chat_type_id"], str(group.group_id))
-                chat_id = await group.save(conn=conn, created_by=upload["uploaded_by"])
-                await ChatUpload.mark_processed(conn, chat_id=chat_id, upload_id=upload_id)
-            return chat_id
+                chats = source.load(export, upload["filename"], codes=upload["chat_codes"])
+                del export  # as large as the parsed messages; the reader drops it as soon as it can
+                chat_ids = [
+                    await save_chat_export(
+                        conn, chat, created_by=upload["uploaded_by"], chat_type_id=upload["chat_type_id"]
+                    )
+                    for chat in chats
+                ]
+                if not chat_ids:
+                    raise ArchiveError("The export holds none of the chosen conversations")
+                await ChatUpload.mark_processed(conn, upload_id=upload_id, chat_ids=chat_ids)
+            return chat_ids
         except Exception as e:
             safe_err = _redact_urls(error_text(e))
-            logger.error(f"Failed to process chat upload {upload_id}: {safe_err}")
-            error_count = await ChatUpload.mark_error(conn, upload_id=upload_id)
+            # An unreadable export stays unreadable: its reason is kept for the user and it is not retried
+            unreadable = isinstance(e, ArchiveError)
+            # That reason names chats and files of the export, so it is not logged
+            logger.error(
+                f"Failed to process chat upload {upload_id}: {'unreadable export' if unreadable else safe_err}"
+            )
+            error_count = await ChatUpload.mark_error(
+                conn,
+                upload_id=upload_id,
+                message=safe_err if unreadable else None,
+                final_count=max_retries if unreadable else None,
+            )
             if error_count >= max_retries:
                 logger.warning(
                     f"Chat upload {upload_id} failed {error_count} times, "
                     f"no longer retried (MAX_INGESTION_RETRIES={max_retries})"
                 )
-            return None
+            return []
 
 
 async def process_uploads(
@@ -108,9 +121,7 @@ async def process_uploads(
         if upload is None:
             break
         tried.append(upload["id"])
-        chat_id = await _process_upload(
+        chat_ids += await _process_upload(
             client, conn, s3_client, upload, bucket=bucket, max_retries=_max_retries, logger=_logs
         )
-        if chat_id is not None:
-            chat_ids.append(chat_id)
     return chat_ids

@@ -45,7 +45,19 @@ def _require_client(base_url: str | None = None) -> PolarsenClient:
 
 
 def _handle_api_error(exc: PolarsenAPIError) -> None:
-    fail(exc.message, code=exc.error_code or f"http_{exc.status_code}")
+    fail(exc.message, code=exc.error_code or f"http_{exc.status_code}", details=_available_chats(exc))
+
+
+def _available_chats(exc: PolarsenAPIError) -> dict[str, object]:
+    """Return the conversations an upload can choose from, as `name (code)` lines."""
+    available = exc.payload.get("available_chats")
+    if not isinstance(available, list):
+        return {}
+    chats = [f"{c.get('name')} ({c.get('code')})" for c in available if isinstance(c, dict)]
+    total = exc.payload.get("available_chats_total")
+    if isinstance(total, int) and total > len(chats):
+        chats.append(f"... and {total - len(chats)} more")
+    return {"available_chats": chats, "hint": "Choose with --chat <name or code> (repeatable), or --chat '*' for all"}
 
 
 @cli.command("version", help="Show the CLI version")
@@ -270,17 +282,21 @@ def _skill() -> None:
 
 @cli.command("upload", help="Upload a chat export file for ingestion")
 def _upload(
-    file_path: Path = Option(..., help="Path to export file (e.g. Telegram result.json)"),
+    file_path: Path = Option(..., help="Path to export file (e.g. Telegram result.json or a Slack export ZIP)"),
     filename: str | None = Option(None, "--filename", help="Override upload filename"),
-    chat_type: str = Option("telegram", "--chat-type", help="Archive chat type"),
-    mime_type: str = Option("application/json", "--mime-type", help="Upload MIME type"),
+    chat_type: str = Option("telegram", "--chat-type", help="Archive chat type: telegram or slack"),
+    mime_type: str | None = Option(None, "--mime-type", help="Upload MIME type (default depends on --chat-type)"),
+    # piou only accumulates a repeated flag for a plain list type
+    chats: list[str] = Option(
+        [], "--chat", help="Conversation to import from a Slack export, by name or code (repeatable, '*' for all)"
+    ),
     base_url: str | None = Option(None, "--base-url", help="Polarsen API base URL"),
     pretty: bool = Option(False, "--pretty", help="Pretty-print JSON output"),
 ) -> None:
     try:
         with _require_client(base_url) as client:
             emit(
-                client.upload_file(file_path, filename=filename, chat_type=chat_type, mime_type=mime_type),
+                client.upload_file(file_path, filename=filename, chat_type=chat_type, mime_type=mime_type, chats=chats),
                 pretty=pretty,
             )
     except FileNotFoundError as exc:

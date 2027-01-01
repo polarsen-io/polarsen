@@ -10,7 +10,8 @@ import pytest
 from minio import Minio
 from tracktolib.pg_sync import fetch_all, insert_many
 
-from polarsen import env
+from polarsen import env, sources
+from polarsen.sources.base import ArchiveMessage, ChatExport, ChatRef
 from polarsen.db.chat import check_access_to_chat
 from tests.conftest import PG_URL
 from tests.data.db import (
@@ -19,6 +20,7 @@ from tests.data.db import (
     gen_user,
     load_chat_types,
 )
+from tests.data.slack import gen_slack_export, make_zip, slack_message
 from tests.data.utils import Fake
 
 
@@ -34,6 +36,10 @@ def upload_bucket(minio_client: Minio) -> str:
 
 def _put_json(minio_client: Minio, bucket: str, path: str, payload: dict) -> None:
     content = json.dumps(payload).encode()
+    minio_client.put_object(bucket, path, io.BytesIO(content), len(content))
+
+
+def _put_bytes(minio_client: Minio, bucket: str, path: str, content: bytes) -> None:
     minio_client.put_object(bucket, path, io.BytesIO(content), len(content))
 
 
@@ -366,10 +372,11 @@ def test_reimport_after_quarantine_creates_fresh_archive(engine, minio_client: M
     [
         pytest.param("missing-s3-object", 2, 3, 2, id="missing-s3-stops-at-cap"),
         pytest.param("db-savepoint-rollback", 5, 1, 1, id="db-failure-rolls-back-savepoint"),
-        pytest.param("unencodable-text", 5, 1, 1, id="unencodable-text"),
+        pytest.param("unencodable-text", 5, 2, 5, id="malformed-json-is-not-retried"),
         pytest.param("no-sender", 5, 1, 1, id="no-message-with-a-sender"),
         pytest.param("no-date", 5, 1, 1, id="message-without-a-date"),
         pytest.param("stuck", 5, 1, 1, id="stuck-upload-times-out"),
+        pytest.param("slack-broken-day-file", 5, 2, 5, id="unreadable-slack-export-saves-no-chat-and-is-not-retried"),
     ],
 )
 def test_process_uploads_isolates_failures_and_caps_retries(
@@ -406,10 +413,15 @@ def test_process_uploads_isolates_failures_and_caps_retries(
 
     _put_json(minio_client, upload_bucket, good["file_path"], good_group)
     bad_group = gen_telegram_group()
-    if failure_mode in ("db-savepoint-rollback", "unencodable-text"):
-        bad_text = "x" * 10_001 if failure_mode == "db-savepoint-rollback" else "xxxx\ud800"
+    if failure_mode == "unencodable-text":
+        bad_text = "xxxx\ud800"
         bad_group["messages"][0]["text"] = bad_text
         bad_group["messages"][0]["text_entities"] = [{"type": "plain", "text": bad_text}]
+        _put_json(minio_client, upload_bucket, bad["file_path"], bad_group)
+    elif failure_mode == "db-savepoint-rollback":
+        # An over-long message is cut when saved, so an over-long sender name forces the database failure
+        for msg in bad_group["messages"]:
+            msg["from"] = "x" * 1000
         _put_json(minio_client, upload_bucket, bad["file_path"], bad_group)
     elif failure_mode in ("no-sender", "no-date"):
         for msg in bad_group["messages"]:
@@ -419,12 +431,24 @@ def test_process_uploads_isolates_failures_and_caps_retries(
     elif failure_mode == "stuck":
         _put_json(minio_client, upload_bucket, bad["file_path"], bad_group)
 
-        async def _stuck_lock(_conn, _owner_id, _chat_type_id, internal_code):
+        async def _stuck_lock(_conn, internal_code, **_):
             if internal_code == str(bad_group["id"]):
                 await asyncio.sleep(60)
 
-        monkeypatch.setattr("polarsen.cli.ingest._lock_chat_ingest", _stuck_lock)
+        monkeypatch.setattr("polarsen.db.chat.DbChat.lock_import", _stuck_lock)
         monkeypatch.setattr("polarsen.cli.ingest.UPLOAD_TIMEOUT", 2)
+
+    elif failure_mode == "slack-broken-day-file":
+        # #general is saved first, then the broken day of #random must roll it back
+        broken = make_zip(gen_slack_export({"random/2024-01-02.json": b"[{"}))
+        _put_bytes(minio_client, upload_bucket, bad["file_path"], broken)
+        slack_id = load_chat_types(engine, as_dict=True)["slack"]["id"]
+        with engine.cursor() as cur:
+            cur.execute(
+                "UPDATE general.chat_uploads SET chat_type_id = %s, chat_codes = %s WHERE id = %s",
+                (slack_id, ["C1", "C2"], bad["id"]),
+            )
+        engine.commit()
 
     monkeypatch.setattr("polarsen.cli.ingest.env.MAX_INGESTION_RETRIES", max_retries)
 
@@ -439,18 +463,23 @@ def test_process_uploads_isolates_failures_and_caps_retries(
     expected_log = {
         "missing-s3-object": "Failed to process",
         "db-savepoint-rollback": "violates check constraint",
-        "unencodable-text": "JSON is malformed",
+        "unencodable-text": "unreadable export",
         "no-sender": "no message with a sender",
         "no-date": "has no date",
         "stuck": "TimeoutError",
+        "slack-broken-day-file": "unreadable export",
     }[failure_mode]
     assert expected_log in caplog.text and "xxxx" not in caplog.text
-    assert bad["file_path"] not in caplog.text
+    assert bad["file_path"] not in caplog.text and "random" not in caplog.text
 
     uploads = {
         r["id"]: r
-        for r in fetch_all(engine, "SELECT id, processed_at, error_count, error_at FROM general.chat_uploads")
+        for r in fetch_all(
+            engine, "SELECT id, processed_at, error_count, error_at, error_message FROM general.chat_uploads"
+        )
     }
+    if failure_mode == "slack-broken-day-file":
+        assert uploads[bad["id"]]["error_message"] == "'random/2024-01-02.json' is not valid JSON"
     assert uploads[good["id"]]["processed_at"] is not None and uploads[good["id"]]["error_count"] == 0
     assert uploads[bad["id"]]["processed_at"] is None and uploads[bad["id"]]["error_count"] == expected_errors
     assert len(fetch_all(engine, "SELECT id FROM general.chats")) == 1
@@ -496,11 +525,11 @@ def test_upload_killing_its_worker_does_not_block_others(
     monkeypatch.setattr("polarsen.db.chat.CLAIM_GRACE", grace)
     mark_processed = ingest.ChatUpload.mark_processed
 
-    async def _mark_processed(conn, chat_id, upload_id):
+    async def _mark_processed(conn, upload_id, chat_ids):
         if upload_id == killer["id"]:
             conn.terminate()
             raise WorkerKilled
-        await mark_processed(conn, chat_id=chat_id, upload_id=upload_id)
+        await mark_processed(conn, upload_id=upload_id, chat_ids=chat_ids)
 
     monkeypatch.setattr(ingest.ChatUpload, "mark_processed", _mark_processed)
 
@@ -581,3 +610,163 @@ def test_failed_upload_is_retried_alone(engine, two_uploads, loop, error_counts,
 
     claimed = [r["id"] for r in loop.run_until_complete(run()) if r is not None]
     assert sorted(claimed) == sorted(two_uploads[i]["id"] for i in expected)
+
+
+def test_process_uploads_slack_reimport_and_owner_isolation(engine, minio_client: Minio, upload_bucket, loop, aengine):
+    """Only the chosen Slack channels are imported, a newer export adds messages once, and owners stay isolated."""
+    import niquests
+    from polarsen.cli.ingest import process_uploads
+    from polarsen.s3_utils import get_s3_client
+
+    slack_id = load_chat_types(engine, as_dict=True)["slack"]["id"]
+    owner, other = gen_user(), gen_user()
+    export_v1 = make_zip(gen_slack_export())
+    export_v2 = make_zip(
+        gen_slack_export({"general/2024-01-03.json": [slack_message("1704276000.000600", "Late answer", user="U2")]})
+    )
+    uploads = []
+    for idx, (user, export, codes) in enumerate(
+        ((owner, export_v1, ["C1", "D1"]), (other, export_v1, ["C1"]), (owner, export_v2, ["C1"]))
+    ):
+        upload = gen_chat_upload(user_id=user["id"], chat_type_id=slack_id)
+        upload["created_at"] = dt.datetime(2024, 1, 1, 10, 0, idx)
+        uploads.append({**upload, "chat_codes": codes})
+        _put_bytes(minio_client, upload_bucket, upload["file_path"], export)
+    with engine.cursor() as cur:
+        insert_many(cur, "general.users", [owner, other])
+        insert_many(cur, "general.chat_uploads", uploads)
+    engine.commit()
+
+    async def run():
+        async with niquests.AsyncSession() as session:
+            with get_s3_client() as s3:
+                await process_uploads(session, aengine, s3)
+        chats = await aengine.fetch("SELECT id, created_by, internal_code FROM general.chats")
+        ids = {(r["created_by"], r["internal_code"]): r["id"] for r in chats}
+        access = [await check_access_to_chat(aengine, chat_id, other["id"]) for chat_id in ids.values()]
+        return ids, access
+
+    chat_ids, other_access = loop.run_until_complete(run())
+    # #random was not chosen by anyone
+    assert set(chat_ids) == {(owner["id"], "C1"), (owner["id"], "D1"), (other["id"], "C1")}
+    assert sorted(other_access) == [False, False, True]
+
+    messages = fetch_all(
+        engine,
+        """
+        SELECT cm.chat_id, cm.internal_code, cm.sent_at, cm.reply_to_id, cm.id, cu.username
+        FROM general.chat_messages cm
+        JOIN general.chat_users cu ON cu.id = cm.chat_user_id
+        ORDER BY cm.sent_at
+        """,
+    )
+    owner_general = [m for m in messages if m["chat_id"] == chat_ids[(owner["id"], "C1")]]
+    assert [m["internal_code"] for m in owner_general] == [
+        "1704103200.000100",
+        "1704103260.000200",
+        "1704189600.000300",
+        "1704276000.000600",
+    ]
+    assert owner_general[0]["sent_at"] == dt.datetime(2024, 1, 1, 10, 0, 0, 100, tzinfo=dt.UTC)
+    assert owner_general[1]["reply_to_id"] == owner_general[0]["id"]
+    assert [m["username"] for m in owner_general] == ["ali", "Bob Stone", "ali", "Bob Stone"]
+    assert len([m for m in messages if m["chat_id"] == chat_ids[(other["id"], "C1")]]) == 3
+    assert len([m for m in messages if m["chat_id"] == chat_ids[(owner["id"], "D1")]]) == 1
+
+    links = fetch_all(engine, "SELECT upload_id, chat_id FROM general.chat_upload_chats")
+    assert {(r["upload_id"], r["chat_id"]) for r in links} == {
+        (uploads[0]["id"], chat_ids[(owner["id"], "C1")]),
+        (uploads[0]["id"], chat_ids[(owner["id"], "D1")]),
+        (uploads[1]["id"], chat_ids[(other["id"], "C1")]),
+        (uploads[2]["id"], chat_ids[(owner["id"], "C1")]),
+    }
+    single = {r["id"]: r["chat_id"] for r in fetch_all(engine, "SELECT id, chat_id FROM general.chat_uploads")}
+    # chat_id is only set for an upload that produced one chat
+    assert single == {
+        uploads[0]["id"]: None,
+        uploads[1]["id"]: chat_ids[(other["id"], "C1")],
+        uploads[2]["id"]: chat_ids[(owner["id"], "C1")],
+    }
+
+
+class _NamedChatSource:
+    """Fake reader of a source whose chat code comes from the chat name, like a WhatsApp export."""
+
+    def list_chats(self, data: bytes, filename: str) -> list[ChatRef]:
+        return [ChatRef(code="family", name="Family", stable_code=False)]
+
+    def load(self, data: bytes, filename: str, *, codes=None):
+        yield ChatExport(
+            ref=ChatRef(code="family", name="Fam\x00ily", stable_code=False),
+            messages=[
+                ArchiveMessage(
+                    code=code,
+                    # One message a day, dated by the digit of its code
+                    sent_at=dt.datetime(2024, 1, int(code[1:]), tzinfo=dt.UTC),
+                    sender_code="mum",
+                    sender_name="Mu\x00m",
+                    text=text,
+                )
+                for code, text in json.loads(data)
+            ],
+        )
+
+
+def test_process_uploads_cleans_messages_and_refuses_another_chat_with_the_same_name(
+    engine, minio_client: Minio, upload_bucket, loop, aengine, monkeypatch
+):
+    """NUL characters and over-long messages never fail an upload; a namesake chat is refused, not merged."""
+    import niquests
+    from polarsen.cli.ingest import process_uploads
+    from polarsen.s3_utils import get_s3_client
+
+    monkeypatch.setitem(sources.SOURCES, "whatsapp", _NamedChatSource())
+    monkeypatch.setattr("polarsen.cli.ingest.env.MAX_INGESTION_RETRIES", 5)
+    whatsapp_id = load_chat_types(engine, as_dict=True)["whatsapp"]["id"]
+    owner = gen_user()
+    exports = [
+        [["m1", "hel\x00lo"], ["m2", "y" * 50_000]],
+        [["m1", "hello"], ["m2", "y" * 50_000], ["m3", "newer export of the same chat"], ["m4", "ok"]],
+        # Another family with a short message in common, then with half of them
+        [["m4", "ok"], ["x5", "another chat"]],
+        [["m1", "hello"], ["x2", "another chat"], ["x3", "that is also named Family"], ["m4", "ok"]],
+    ]
+    uploads = []
+    for idx, export in enumerate(exports):
+        upload = gen_chat_upload(user_id=owner["id"], chat_type_id=whatsapp_id)
+        upload["created_at"] = dt.datetime(2024, 1, 1, 10, 0, idx)
+        uploads.append(upload)
+        _put_bytes(minio_client, upload_bucket, upload["file_path"], json.dumps(export).encode())
+    with engine.cursor() as cur:
+        insert_many(cur, "general.users", [owner])
+        insert_many(cur, "general.chat_uploads", uploads)
+    engine.commit()
+
+    async def run():
+        async with niquests.AsyncSession() as session:
+            with get_s3_client() as s3:
+                return await process_uploads(session, aengine, s3)
+
+    chat_ids = loop.run_until_complete(run())
+    assert len(set(chat_ids)) == 1 and len(chat_ids) == 2
+
+    chats = fetch_all(engine, "SELECT name FROM general.chats")
+    assert [c["name"] for c in chats] == ["Family"]
+    assert [u["username"] for u in fetch_all(engine, "SELECT username FROM general.chat_users")] == ["Mum"]
+    messages = {
+        m["internal_code"]: m["message"]
+        for m in fetch_all(engine, "SELECT internal_code, message FROM general.chat_messages")
+    }
+    assert messages == {"m1": "hello", "m2": "y" * 40_000, "m3": "newer export of the same chat", "m4": "ok"}
+
+    rows = fetch_all(engine, "SELECT id, processed_at, error_count, error_message FROM general.chat_uploads")
+    by_id = {r["id"]: r for r in rows}
+    assert all(by_id[u["id"]]["processed_at"] is not None for u in uploads[:2])
+    for upload in uploads[2:]:
+        refused = by_id[upload["id"]]
+        # Failed at once, with a reason the user can act on
+        assert refused["processed_at"] is None and refused["error_count"] == 5
+        assert refused["error_message"] == (
+            "Another chat named 'Family' already exists and shares too few messages with this one: "
+            "rename the file, or the folder of a Slack channel, to import it as a separate chat"
+        )

@@ -33,7 +33,7 @@ class _FakeSession:
         method: str,
         url: str,
         *,
-        params: Mapping[str, str] | None = None,
+        params: Mapping[str, str | list[str]] | None = None,
         data: bytes | BinaryIO | None = None,
         headers: Mapping[str, str] | None = None,
         timeout: float | None = None,
@@ -125,7 +125,27 @@ def test_cli_valid_key_sources_match_api():
     assert _VALID_SOURCES == frozenset({"openai", "mistral", "gemini", "grok", "self_hosted"})
 
 
-def test_client_streams_upload_file(tmp_path: Path):
+@pytest.mark.parametrize(
+    "kwargs,expected_params",
+    [
+        pytest.param(
+            {},
+            {"filename": "result.json", "chat_type": "telegram", "mime_type": "application/json"},
+            id="telegram-json",
+        ),
+        pytest.param(
+            {"chat_type": "slack", "chats": ["general", "random"]},
+            {
+                "filename": "result.json",
+                "chat_type": "slack",
+                "mime_type": "application/zip",
+                "chats": ["general", "random"],
+            },
+            id="slack-zip-with-chats",
+        ),
+    ],
+)
+def test_client_streams_upload_file(tmp_path: Path, kwargs, expected_params):
     export = tmp_path / "result.json"
     export.write_bytes(b'{"id": 1, "messages": []}')
     payload = msgspec.json.encode(
@@ -146,16 +166,67 @@ def test_client_streams_upload_file(tmp_path: Path):
         base_url="https://api.example",
         session=fake,
     )
-    status_obj = client.upload_file(export)
-    assert status_obj.file_id == 7 and status_obj.status == "pending"
+    status_obj = client.upload_file(export, **kwargs)
+    assert status_obj.file_id == 7 and status_obj.status == "pending" and status_obj.chat_ids == []
     assert fake.calls[0]["data"] == b'{"id": 1, "messages": []}'
     upload_headers = fake.calls[0]["headers"]
     assert isinstance(upload_headers, Mapping) and "Content-Length" not in upload_headers
-    assert fake.calls[0]["params"] == {
-        "filename": "result.json",
-        "chat_type": "telegram",
-        "mime_type": "application/json",
-    }
+    assert upload_headers["Content-Type"] == expected_params["mime_type"]
+    assert fake.calls[0]["params"] == expected_params
+
+
+def test_upload_command_lists_slack_channels_to_choose_from(tmp_path: Path, monkeypatch, capsys):
+    """`upload --chat-type slack` forwards each --chat and prints the channels of a refused choice."""
+    from polarsen_cli import cli as cli_module
+
+    export = tmp_path / "export.zip"
+    export.write_bytes(b"PK")
+    refusal = msgspec.json.encode(
+        {
+            "error_code": "invalid_value",
+            "reason": "No conversation named 'nope' in the export",
+            "payload": {"available_chats": [{"code": "C1", "name": "general"}], "available_chats_total": 3},
+        }
+    )
+    fake = _FakeSession([_FakeResponse(422, refusal)])
+    client = PolarsenClient(token=StoredToken(access_token="pls_up"), base_url="https://api.example", session=fake)
+    monkeypatch.setattr(cli_module, "_require_client", lambda base_url=None: client)
+    monkeypatch.setattr(
+        "sys.argv", ["polarsen", "upload", str(export), "--chat-type", "slack", "--chat", "general", "--chat", "nope"]
+    )
+    with pytest.raises(SystemExit):
+        cli_module.run()
+
+    params = fake.calls[0]["params"]
+    assert isinstance(params, Mapping) and params["chats"] == ["general", "nope"]
+    error = msgspec.json.decode(capsys.readouterr().err)
+    assert error["error"] == "No conversation named 'nope' in the export"
+    assert error["available_chats"] == ["general (C1)", "... and 2 more"]
+
+
+def test_uploads_command_shows_failure_reason(monkeypatch, capsys):
+    """`uploads` prints why an unreadable export failed, and accepts servers that do not send the field."""
+    from polarsen_cli import cli as cli_module
+
+    base = {"filename": "export.zip", "chat_id": None, "chat_type": "Slack", "error_count": 5}
+    base |= {"created_at": "2026-12-22T00:00:00Z", "processed_at": None}
+    listing = msgspec.json.encode(
+        [
+            {**base, "file_id": 8, "status": "failed", "chat_ids": [], "error": "users.json is missing"},
+            {**base, "file_id": 7, "status": "pending"},
+        ]
+    )
+    fake = _FakeSession([_FakeResponse(200, listing)])
+    client = PolarsenClient(token=StoredToken(access_token="pls_up"), base_url="https://api.example", session=fake)
+    monkeypatch.setattr(cli_module, "_require_client", lambda base_url=None: client)
+    monkeypatch.setattr("sys.argv", ["polarsen", "uploads"])
+    cli_module.run()
+
+    printed = msgspec.json.decode(capsys.readouterr().out)
+    assert [(u["file_id"], u["error"], u["chat_ids"]) for u in printed] == [
+        (8, "users.json is missing", []),
+        (7, None, []),
+    ]
 
 
 def test_save_discussions_sends_no_message_text():

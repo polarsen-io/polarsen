@@ -1,4 +1,4 @@
-from collections.abc import Mapping, MutableMapping
+from collections.abc import Mapping, MutableMapping, Sequence
 from pathlib import Path
 from typing import BinaryIO, Protocol, cast
 from urllib.parse import urlsplit
@@ -35,6 +35,8 @@ __all__ = ("DEFAULT_ASK_MODEL", "PolarsenAPIError", "PolarsenClient")
 DEFAULT_ASK_MODEL = "gpt-6-luna"
 
 _DEFAULT_TIMEOUT = 60.0
+# MIME type sent for an export when none is given
+_DEFAULT_MIME_TYPES: dict[str, str] = {"slack": "application/zip"}
 
 
 def _origin(url: str) -> tuple[str, str, int]:
@@ -48,11 +50,19 @@ def _origin(url: str) -> tuple[str, str, int]:
 class PolarsenAPIError(RuntimeError):
     """HTTP or API error returned by the Polarsen backend."""
 
-    def __init__(self, status_code: int, message: str, *, error_code: str | None = None) -> None:
+    def __init__(
+        self,
+        status_code: int,
+        message: str,
+        *,
+        error_code: str | None = None,
+        payload: Mapping[str, object] | None = None,
+    ) -> None:
         super().__init__(message)
         self.status_code = status_code
         self.message = message
         self.error_code = error_code
+        self.payload = dict(payload or {})
 
 
 class HttpResponse(Protocol):
@@ -72,7 +82,7 @@ class HttpSession(Protocol):
         method: str,
         url: str,
         *,
-        params: Mapping[str, str] | None = None,
+        params: Mapping[str, str | list[str]] | None = None,
         data: bytes | BinaryIO | None = None,
         headers: Mapping[str, str] | None = None,
         timeout: float | None = None,
@@ -81,19 +91,20 @@ class HttpSession(Protocol):
     def close(self) -> None: ...
 
 
-def _extract_error(response: HttpResponse) -> tuple[str, str | None]:
+def _extract_error(response: HttpResponse) -> tuple[str, str | None, dict[str, object]]:
     raw = response.content or b""
     try:
         body = msgspec.json.decode(raw)
     except msgspec.DecodeError:
         text = raw.decode("utf-8", errors="replace").strip()
-        return text or f"HTTP {response.status_code}", None
+        return text or f"HTTP {response.status_code}", None, {}
     if isinstance(body, dict):
         reason = body.get("reason") or body.get("detail") or body.get("message")
         code = body.get("error_code")
+        payload = body.get("payload")
         if reason is not None:
-            return str(reason), str(code) if code is not None else None
-    return f"HTTP {response.status_code}", None
+            return str(reason), str(code) if code is not None else None, payload if isinstance(payload, dict) else {}
+    return f"HTTP {response.status_code}", None, {}
 
 
 class PolarsenClient:
@@ -145,7 +156,12 @@ class PolarsenClient:
         headers: dict[str, str] | None = None,
     ) -> HttpResponse:
         url = f"{self._base}{path}"
-        filtered_params: dict[str, str] = {k: str(v) for k, v in (params or {}).items() if v is not None}
+        # A list is sent as a repeated query parameter
+        filtered_params: dict[str, str | list[str]] = {
+            k: [str(item) for item in v] if isinstance(v, list) else str(v)
+            for k, v in (params or {}).items()
+            if v is not None
+        }
         req_headers = dict(headers or {})
         body_payload: bytes | BinaryIO | None = data
         if json_body is not None:
@@ -160,8 +176,8 @@ class PolarsenClient:
             timeout=self._timeout,
         )
         if response.status_code is not None and response.status_code >= 400:
-            message, code = _extract_error(response)
-            raise PolarsenAPIError(response.status_code, message, error_code=code)
+            message, code, payload = _extract_error(response)
+            raise PolarsenAPIError(response.status_code, message, error_code=code, payload=payload)
         return response
 
     def _decode[T](self, response: HttpResponse, target_type: type[T]) -> T:
@@ -244,11 +260,13 @@ class PolarsenClient:
         *,
         filename: str | None = None,
         chat_type: str = "telegram",
-        mime_type: str = "application/json",
+        mime_type: str | None = None,
+        chats: Sequence[str] | None = None,
     ) -> UploadStatus:
         resolved = path.expanduser()
         if not resolved.is_file():
             raise FileNotFoundError(f"Upload file not found: {resolved}")
+        resolved_mime = mime_type or _DEFAULT_MIME_TYPES.get(chat_type, "application/json")
         # Stream an open binary file and let niquests compute HTTP framing (never emit Content-Length + chunked).
         with resolved.open("rb") as handle:
             resp = self._raw_request(
@@ -257,10 +275,11 @@ class PolarsenClient:
                 params={
                     "filename": filename or resolved.name,
                     "chat_type": chat_type,
-                    "mime_type": mime_type,
+                    "mime_type": resolved_mime,
+                    "chats": list(chats) if chats else None,
                 },
                 data=handle,
-                headers={"Content-Type": mime_type},
+                headers={"Content-Type": resolved_mime},
             )
         return self._decode(resp, UploadStatus)
 

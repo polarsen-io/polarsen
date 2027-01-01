@@ -38,8 +38,8 @@ from .dependencies import (
     require_scope,
     require_user_token,
 )
-from .models import AIModel, ApiKeyPayload, AskQuestion, ChatType, EmbeddingResult, MODELS, Status
-from .utils import APIException, ErrorCode
+from .models import AIModel, ApiKeyPayload, AskQuestion, ChatType, EmbeddingResult, MODELS, Status, UploadChatChoice
+from .utils import APIException, ErrorCode, resolve_upload_chat_codes
 from .v1_models import (
     V1AskRequest,
     V1ChatDetail,
@@ -761,20 +761,31 @@ async def _v1_list_uploads(
 ) -> list[V1UploadStatus]:
     """List the authenticated user's active uploads, scoped to allowed_chat_ids when restricted."""
     allowed = sorted(auth.allowed_chat_ids) if auth.allowed_chat_ids is not None else None
+    # Chats come from the link table; chat_id covers uploads processed by the previous release during a deploy
     rows = await conn.fetch(
         """
         SELECT cu.id AS file_id,
                cu.filename,
-               cu.chat_id,
+               visible.chat_ids,
                ct.name AS chat_type,
                cu.error_count,
+               cu.error_message,
                cu.created_at,
                cu.processed_at
         FROM general.chat_uploads cu
         LEFT JOIN general.chat_types ct ON ct.id = cu.chat_type_id
+        CROSS JOIN LATERAL (
+            SELECT COALESCE(ARRAY_AGG(linked.chat_id ORDER BY linked.chat_id), '{}'::bigint[]) AS chat_ids
+            FROM (
+                SELECT l.chat_id FROM general.chat_upload_chats l WHERE l.upload_id = cu.id
+                UNION
+                SELECT cu.chat_id WHERE cu.chat_id IS NOT NULL
+            ) linked
+            WHERE $2::bigint[] IS NULL OR linked.chat_id = ANY($2)
+        ) visible
         WHERE cu.user_id = $1
           AND NOT cu.superseded
-          AND ($2::bigint[] IS NULL OR cu.chat_id = ANY($2))
+          AND ($2::bigint[] IS NULL OR CARDINALITY(visible.chat_ids) > 0)
         ORDER BY cu.created_at DESC, cu.id DESC
         """,
         auth.user_id,
@@ -785,7 +796,8 @@ async def _v1_list_uploads(
         V1UploadStatus(
             file_id=r["file_id"],
             filename=r["filename"],
-            chat_id=r["chat_id"],
+            chat_id=r["chat_ids"][0] if len(r["chat_ids"]) == 1 else None,
+            chat_ids=r["chat_ids"],
             chat_type=r["chat_type"] or "unknown",
             status="processed"
             if r["processed_at"] is not None
@@ -795,6 +807,8 @@ async def _v1_list_uploads(
             error_count=r["error_count"],
             created_at=r["created_at"],
             processed_at=r["processed_at"],
+            # The reason can name conversations a restricted token must not learn about
+            error=r["error_message"] if allowed is None else None,
         )
         for r in rows
     ]
@@ -807,6 +821,12 @@ async def _v1_upload_chat(
     chat_type: ChatType = Query(default="telegram", description="Source platform for the exported archive"),
     mime_type: str = Query(
         default="application/json", min_length=1, max_length=99, description="MIME type of the uploaded export"
+    ),
+    chats: list[UploadChatChoice] | None = Query(
+        default=None,
+        max_length=1000,
+        description="Conversations to import from an export holding several (code or name, case-insensitive, "
+        "optional leading #), or * for all; repeat the parameter for each one",
     ),
     auth: AuthenticatedToken = Depends(require_scope("upload")),
     s3=Depends(get_s3_client),
@@ -846,6 +866,8 @@ async def _v1_upload_chat(
             error_code=ErrorCode.invalid_value,
         )
 
+    chat_codes = await resolve_upload_chat_codes(chat_type, content, safe_name, chats)
+
     bucket = env.CHAT_UPLOADS_S3_BUCKET
     if not bucket:
         raise ValueError("CHAT_UPLOADS_S3_BUCKET must be set")
@@ -873,9 +895,11 @@ async def _v1_upload_chat(
             file_path=file_path,
             file_size=len(content),
             chat_type_id=chat_type_row["id"],
+            chat_codes=chat_codes,
         )
         async with acquire_conn() as conn:
             async with conn.transaction():
+                await chat_upload.supersede_failed(conn, max_retries=env.MAX_INGESTION_RETRIES)
                 try:
                     file_id = await chat_upload.save(conn)
                 except asyncpg.UniqueViolationError:
@@ -901,6 +925,7 @@ async def _v1_upload_chat(
         file_id=file_id,
         filename=safe_name,
         chat_id=None,
+        chat_ids=[],
         chat_type=chat_type_row["name"],
         status="pending",
         error_count=0,

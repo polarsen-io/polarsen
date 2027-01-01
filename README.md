@@ -93,6 +93,38 @@ You need the services running and a user account, which is created when you send
 - **Browser clients:** requests with an `Origin` header get a `403` unless that origin is listed in `MCP_ALLOWED_ORIGINS` (comma-separated, empty by default).
 
 
+### Import a Slack export
+
+Polarsen reads the ZIP file Slack produces under **Workspace settings → Security → Import & export data → Export**.
+
+- **Free and Pro:** Workspace Owners and Admins can export public channels only.
+- **Business+ and Enterprise:** private channels and direct messages are included only after Slack approves a request from a Workspace Owner or Org Owner.
+
+Upload the ZIP with the [CLI](packages/polarsen-cli/README.md), choosing the channels to import, since each imported channel is indexed with your own AI key:
+
+```bash
+polarsen upload ./slack-export.zip --chat-type slack --chat general --chat support
+```
+
+Each chosen channel becomes its own chat. Without `--chat`, an export holding several channels is refused and the error lists the first 50. `--chat '*'` imports them all, and a direct message is chosen by its code (`D…`). Uploading a newer export of the same workspace adds the new messages to the existing chats.
+
+Deleting a Slack chat also erases every Slack ZIP you uploaded, since any of them can hold the same channel. The other chats you imported stay.
+
+#### Without admin rights: slackdump
+
+If you are not a workspace admin, [slackdump](https://github.com/rusq/slackdump) can write a ZIP in the same layout from the command line. It is a separate tool: Polarsen neither bundles nor runs it.
+
+```bash
+slackdump export -type standard -files=false -o slack.zip <channel IDs>
+polarsen upload ./slack.zip --chat-type slack --chat general
+```
+
+- **`-files=false`:** slackdump downloads attachments by default. Polarsen never reads them, and an upload is capped at `CHAT_UPLOAD_MAX_BYTES` (256 MiB by default).
+- **What it exports:** what your own Slack account can see, private channels and direct messages included. On a free Slack plan, only the last 90 days.
+- **Check your workspace's rules first.** Its default login uses your browser session, which can alert workspace admins. It also accepts the token of your own Slack app.
+- **Never share an export made with `-export-token`:** its file links contain a credential. Polarsen removes such tokens from the messages it stores, but the ZIP itself still holds them.
+
+
 ### Sort your chats with your own agent
 
 Search and `ask` only find messages that were sorted into discussions. By default Polarsen sorts them with your AI key. An agent that runs on your computer, such as Claude Code or Codex, can do it instead: no AI key of yours is needed, and the agent can then search the chat and answer from it.

@@ -19,8 +19,11 @@ from .utils import set_pg_env
 
 db_group = CommandGroup("db", help="Database commands")
 
+# Keep in sync with polarsen.sources.CHAT_TYPE_IDS; new rows also need a migration, production only runs migrate-up
 CHAT_TYPES = [
     {"id": 0, "name": "Telegram", "internal_code": "telegram"},
+    {"id": 1, "name": "Slack", "internal_code": "slack"},
+    {"id": 2, "name": "WhatsApp", "internal_code": "whatsapp"},
 ]
 
 
