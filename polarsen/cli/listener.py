@@ -106,7 +106,11 @@ def _pick_source(
 async def _get_chats_not_grouped(
     conn: asyncpg.Connection, sources: Sequence[AISource], limit: int = 1, only_with_keys: bool = True
 ) -> list[PendingChat]:
-    """Lock chats awaiting grouping, with a source among `sources` and its key; `only_with_keys` skips keyless owners."""
+    """
+    Lock chats awaiting grouping, with a source among `sources` and its key; `only_with_keys` skips keyless owners.
+
+    Owners who sort with their own agent are skipped, and cannot switch to it until the caller's transaction ends.
+    """
     records = await conn.fetch(
         """
         SELECT mg.id, mg.created_by, u.id AS user_id, u.meta ->> 'selected_model' AS selected_model, k.api_keys,
@@ -117,6 +121,7 @@ async def _get_chats_not_grouped(
                                      FROM unnest($2::text[]) AS source
                                      WHERE NULLIF(BTRIM(u.api_keys ->> source), '') IS NOT NULL) k
         WHERE NOT mg.quarantined
+          AND u.sorter IS DISTINCT FROM 'agent'
           AND (mg.meta ->> 'status' IS NULL OR mg.meta ->> 'status' NOT IN ('processing', 'done', 'failed'))
           AND COALESCE((mg.meta ->> 'retry_after')::timestamptz, '-infinity') <= now()
           AND CASE WHEN $3 THEN k.api_keys IS NOT NULL ELSE TRUE END
@@ -128,8 +133,16 @@ async def _get_chats_not_grouped(
         list(sources),
         only_with_keys,
     )
+    # Chats first, then owners: every writer takes these locks in this order
+    owners = await conn.fetch(
+        "SELECT id FROM general.users WHERE id = ANY($1) AND sorter = 'polarsen' ORDER BY id FOR SHARE",
+        [r["user_id"] for r in records],
+    )
+    owner_ids = {owner["id"] for owner in owners}
     chats: list[PendingChat] = []
     for r in records:
+        if r["user_id"] is not None and r["user_id"] not in owner_ids:
+            continue
         api_keys: dict[AISource, str] = r["api_keys"] or {}
         source = _pick_source(tuple(api_keys), sources, r["selected_model"], r["attempts"])
         chats.append(
@@ -183,15 +196,16 @@ async def process_chat_groups_worker(
                     _chats = await _get_chats_not_grouped(
                         conn, sources=_sources, limit=limit, only_with_keys=only_with_keys
                     )
-                    if not _chats:
-                        worker_log.debug("No chats to process, sleeping...")
-                        await asyncio.sleep(sleep_no_data)
-                        if not run_forever:
-                            break
-                        continue
-                    _chat_ids = [_chat["id"] for _chat in _chats]
-                    _processing_ids = set(_chat_ids)
-                    await DbChat.set_is_processing(conn, _chat_ids)
+                    _processing_ids = {_chat["id"] for _chat in _chats}
+                    if _processing_ids:
+                        await DbChat.set_is_processing(conn, list(_processing_ids))
+                # Outside the transaction, which locks the chats it skips
+                if not _chats:
+                    worker_log.debug("No chats to process, sleeping...")
+                    await asyncio.sleep(sleep_no_data)
+                    if not run_forever:
+                        break
+                    continue
                 for _chat in _chats:
                     _chat_id = _chat["id"]
                     _api_key: str | None = None
@@ -210,6 +224,11 @@ async def process_chat_groups_worker(
                             timeout=timeout,
                             **_params,
                         )
+                    except v2.SortingConflictError as e:
+                        # Not a failure: go on with what the others left
+                        worker_log.warning(str(e))
+                        await v2.update_chat_status(conn, _chat_id)
+                        _processing_ids.remove(_chat_id)
                     except Exception as e:
                         safe_err = _redact_secret(error_text(e), _api_key)
                         worker_log.error(f"Error processing chat {_chat_id}: {safe_err}")

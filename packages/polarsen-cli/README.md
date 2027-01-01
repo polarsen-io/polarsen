@@ -35,6 +35,16 @@ polarsen tokens list
 polarsen tokens create "claude-read-only" --scopes read --chat-ids 42 --expires-in-days 30
 ```
 
+## Sort and search with your own agent
+
+`polarsen skill` prints instructions that teach Claude Code, Codex or any agent with a shell to search your chats and to sort their messages into discussions. [The main README](../../README.md#sort-your-chats-with-your-own-agent) has the setup steps.
+
+| Command | Token scope | What it does |
+|---|---|---|
+| `polarsen discussions sorter agent` | `index`, not limited to some chats | Lets your agent sort the messages of your account, instead of Polarsen. `polarsen` goes back |
+| `polarsen discussions next <ID>` | `read`, `index` | Gives the oldest messages still to sort, up to `--limit` (100 by default): whole days, or the start of a larger one |
+| `polarsen discussions save <ID> <FILE>` | `read`, `index` | Saves the discussions of those messages, all or none. Each message must be in exactly one discussion |
+
 ## MCP stdio bridge
 
 `polarsen mcp` connects MCP clients that only support stdio servers, such as Claude Desktop, to the API's `/mcp` endpoint. Clients that support HTTP servers, such as Claude Code and Codex, can [connect directly](../../README.md#connect-an-ai-client-mcp); that section also lists the tools and their limits.

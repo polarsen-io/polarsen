@@ -368,8 +368,16 @@ REFS = [ChatRef("C1", "general"), ChatRef("C2", "Random"), ChatRef("D1", "ali, B
         pytest.param(
             REFS, ["nope"], pytest.raises(ChatChoiceError, match="No conversation named 'nope'"), id="unknown"
         ),
-        pytest.param(REFS, ["ali, bob"], pytest.raises(ChatChoiceError, match="use their code"), id="ambiguous-name"),
-        pytest.param([ChatRef("C2", "a"), ChatRef("c2", "b")], ["C2"], nullcontext(["C2"]), id="exact-code-first"),
+        pytest.param(
+            REFS, ["ali, bob"], pytest.raises(ChatChoiceError, match="use their exact code"), id="ambiguous-name"
+        ),
+        pytest.param([ChatRef("Ca", "a"), ChatRef("ca", "b")], ["Ca"], nullcontext(["Ca"]), id="exact-code-first"),
+        pytest.param(
+            [ChatRef("Ca", "a"), ChatRef("ca", "b")],
+            ["CA"],
+            pytest.raises(ChatChoiceError, match="Several conversations match 'CA'"),
+            id="ambiguous-code",
+        ),
         pytest.param([], ["*"], pytest.raises(ArchiveError, match="no conversation"), id="empty-export"),
     ],
 )

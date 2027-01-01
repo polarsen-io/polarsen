@@ -707,6 +707,8 @@ def test_process_uploads_cleans_messages_and_refuses_another_chat_with_the_same_
         "26/01/2024, 10:01 - Mu\x00m: ok\n26/01/2024, 10:02 - Ann: another chat\n",
         "25/01/2024, 10:00 - Mu\x00m: hel\x00lo\n25/01/2024, 10:05 - Ann: another chat\n"
         "26/01/2024, 09:00 - Ann: also named Family\n26/01/2024, 10:01 - Mu\x00m: ok\n",
+        # Holds all that is stored of its two minutes, and as many unknown messages
+        f"{first}25/01/2024, 10:01 - Ann: unknown\n25/01/2024, 10:01 - Ann: unknown too\n",
     ]
     uploads = []
     for idx, export in enumerate(exports):

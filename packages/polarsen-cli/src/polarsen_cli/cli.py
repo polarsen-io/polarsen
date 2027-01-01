@@ -1,8 +1,10 @@
 from getpass import getpass
+from importlib import resources
 from pathlib import Path
 import sys
 from typing import cast
 
+import msgspec
 from piou import Cli, CommandGroup, Option
 
 from polarsen_cli import __version__
@@ -10,21 +12,24 @@ from polarsen_cli.auth import StoredToken, clear_token, load_token, save_token
 from polarsen_cli.client import DEFAULT_ASK_MODEL, PolarsenAPIError, PolarsenClient
 from polarsen_cli.config import resolve_base_url
 from polarsen_cli.mcp_bridge import run_stdio_bridge
-from polarsen_cli.models import AISource, TokenScope
+from polarsen_cli.models import AISource, Discussions, Sorter, TokenScope
 from polarsen_cli.output import emit, fail
 
 __all__ = ("cli", "run")
 
 _VALID_SOURCES: frozenset[str] = frozenset({"openai", "mistral", "gemini", "grok", "self_hosted"})
-_VALID_SCOPES: frozenset[str] = frozenset({"read", "ask", "upload", "keys", "tokens"})
+_VALID_SCOPES: frozenset[str] = frozenset({"read", "ask", "upload", "keys", "tokens", "index"})
+_VALID_SORTERS: frozenset[str] = frozenset({"polarsen", "agent"})
 
 cli = Cli(description="User and agent CLI + stdio MCP bridge for the Polarsen /v1 API")
 
 chats_group = CommandGroup("chats", help="Inspect accessible chat archives")
+discussions_group = CommandGroup("discussions", help="Sort messages into discussions with your own agent")
 keys_group = CommandGroup("keys", help="Manage BYOK LLM provider API keys")
 tokens_group = CommandGroup("tokens", help="Manage personal API tokens")
 
 cli.add_command_group(chats_group)
+cli.add_command_group(discussions_group)
 cli.add_command_group(keys_group)
 cli.add_command_group(tokens_group)
 
@@ -220,6 +225,61 @@ def _ask(
         _handle_api_error(exc)
 
 
+@discussions_group.command("sorter", help="Choose who sorts the messages of your account: polarsen or agent")
+def _discussions_sorter(
+    sorter: str = Option(..., help="polarsen (with your AI key) or agent (your own, with next and save)"),
+    base_url: str | None = Option(None, "--base-url", help="Polarsen API base URL"),
+    pretty: bool = Option(False, "--pretty", help="Pretty-print JSON output"),
+) -> None:
+    if sorter not in _VALID_SORTERS:
+        fail(f"Invalid sorter {sorter!r}. Expected one of: {', '.join(sorted(_VALID_SORTERS))}", code="invalid_value")
+    try:
+        with _require_client(base_url) as client:
+            emit(client.set_sorter(cast(Sorter, sorter)), pretty=pretty)
+    except PolarsenAPIError as exc:
+        _handle_api_error(exc)
+
+
+@discussions_group.command("next", help="Get the oldest messages of a chat still to sort")
+def _discussions_next(
+    chat_id: int = Option(..., help="Chat archive ID"),
+    limit: int = Option(100, "--limit", help="Maximum number of messages (1-500)"),
+    base_url: str | None = Option(None, "--base-url", help="Polarsen API base URL"),
+    pretty: bool = Option(False, "--pretty", help="Pretty-print JSON output"),
+) -> None:
+    if not 1 <= limit <= 500:
+        fail("--limit must be between 1 and 500", code="invalid_value")
+    try:
+        with _require_client(base_url) as client:
+            emit(client.next_discussions(chat_id, limit=limit), pretty=pretty)
+    except PolarsenAPIError as exc:
+        _handle_api_error(exc)
+
+
+@discussions_group.command("save", help="Save the discussions of the messages given by next, all or none")
+def _discussions_save(
+    chat_id: int = Option(..., help="Chat archive ID"),
+    path: str = Option(..., help='JSON file with "days" and "discussions", or - for stdin'),
+    base_url: str | None = Option(None, "--base-url", help="Polarsen API base URL"),
+    pretty: bool = Option(False, "--pretty", help="Pretty-print JSON output"),
+) -> None:
+    try:
+        raw = sys.stdin.buffer.read() if path == "-" else Path(path).expanduser().read_bytes()
+        discussions = msgspec.json.decode(raw, type=Discussions)
+    except (OSError, msgspec.DecodeError) as exc:
+        fail(f"Cannot read the discussions: {exc}", code="invalid_value")
+    try:
+        with _require_client(base_url) as client:
+            emit(client.save_discussions(chat_id, discussions), pretty=pretty)
+    except PolarsenAPIError as exc:
+        _handle_api_error(exc)
+
+
+@cli.command("skill", help="Print the instructions that teach an AI agent to sort and search your chats")
+def _skill() -> None:
+    sys.stdout.write(resources.files("polarsen_cli").joinpath("SKILL.md").read_text(encoding="utf-8"))
+
+
 @cli.command("upload", help="Upload a chat export file for ingestion")
 def _upload(
     file_path: Path = Option(
@@ -323,7 +383,7 @@ def _tokens_list(
 @tokens_group.command("create", help="Create an attenuated personal API token")
 def _tokens_create(
     name: str = Option(..., help="Human-readable token name"),
-    scopes: str = Option("read", "--scopes", help="Comma-separated scopes (read,ask,upload,keys,tokens)"),
+    scopes: str = Option("read", "--scopes", help="Comma-separated scopes (read,ask,upload,keys,tokens,index)"),
     chat_ids: str | None = Option(None, "--chat-ids", help="Optional comma-separated chat ID allowlist"),
     expires_in_days: int | None = Option(None, "--expires-in-days", help="Optional lifetime in days (1-3650)"),
     base_url: str | None = Option(None, "--base-url", help="Polarsen API base URL"),
