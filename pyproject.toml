@@ -47,7 +47,7 @@ llms = [
 ]
 
 api = [
-    "fastapi[standard]>=0.168.4",
+    "fastapi[standard]>=0.170.4",
     "botocore>=1.45.8",
     "mcp>=2.4.1",
     "sentry-sdk>=3.1.0",
