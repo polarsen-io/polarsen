@@ -152,15 +152,15 @@ wheels = [
 
 [[package]]
 name = "botocore"
-version = "1.45.8"
+version = "1.45.10"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "jmespath" },
     { name = "python-dateutil" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/01/7a/5d948bf99a02c7a0a0642b8d57c797dbf356c14e5621cba81e66f1b141df/botocore-1.45.8.tar.gz", hash = "sha256:af24fc2f48b7219ebf327d277c0f1be9bced28151f8a3635e98a5c3c8f4f48b6", size = 18059106, upload-time = "2026-12-23T20:24:31.463Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/d4/56/097072b339572c1cbc630dce2b4f28b19268a99980f05b5b097ab42054ec/botocore-1.45.10.tar.gz", hash = "sha256:1e7842e370a9a7fa865b633148d457942d06668a175fdf0d93bbaf52bf92ab1f", size = 18033884, upload-time = "2026-12-29T20:25:03.192Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/c1/dd/3afb304bf07b478ba4a4219b28214516d63ff5890e8148945a262a397391/botocore-1.45.8-py3-none-any.whl", hash = "sha256:5f17347946d1d13293c2ffba1b8c3ea614adf7a1e55f15190db1325527f05464", size = 17748074, upload-time = "2026-12-23T20:24:28.874Z" },
+    { url = "https://files.pythonhosted.org/packages/31/6e/79166496fab2331d9e5fa06215fb2e09927eac1dd6c00e0451bdc1fa4966/botocore-1.45.10-py3-none-any.whl", hash = "sha256:67dfd98caae4a7ded91be14dfb1c162e520b51e557e6e4a5d755d131bb758a39", size = 17718951, upload-time = "2026-12-29T20:25:00.181Z" },
 ]
 
 [[package]]
@@ -248,7 +248,7 @@ wheels = [
 
 [[package]]
 name = "commitizen"
-version = "4.21.1"
+version = "4.21.2"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "argcomplete" },
@@ -264,9 +264,9 @@ dependencies = [
     { name = "termcolor" },
     { name = "tomlkit" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/f1/98/60e3880e8fce2bfff77c8e91bfab9a4dba4348516aedb3a959a8b5c32483/commitizen-4.21.1.tar.gz", hash = "sha256:13d96141f10ea4f011c3883a44f0cfc25076a7e0afe3ba0a2f4a110635f85c8d", size = 74643, upload-time = "2026-12-23T13:00:33.215Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/21/30/308539391f9abe82b527733b9cf7c1893d5e12d0b65f5183bdf6e80f9cfc/commitizen-4.21.2.tar.gz", hash = "sha256:40b84dd62b4bce79a067060f83c91fbe6934f698bc5214774e1faddf4ae6ad0e", size = 74657, upload-time = "2026-12-27T07:51:43.078Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/1d/c8/9938d3c08b9702eb9b144d2673782f31e1ef97a8fd0ab53407167be8e8ae/commitizen-4.21.1-py3-none-any.whl", hash = "sha256:cbf92d045a5f0bb1693bb6a00fc0d620ffba4674f52f0171708c0b93f050f5c2", size = 92709, upload-time = "2026-12-23T13:00:31.576Z" },
+    { url = "https://files.pythonhosted.org/packages/28/b0/3f256bf8dbc15165417539118887d09de945a013a952647578b6406d2bed/commitizen-4.21.2-py3-none-any.whl", hash = "sha256:7deeedde579ec9d8f665b906745cfd50f9818ddbbff2770445abf4cb8c03bcbe", size = 92722, upload-time = "2026-12-27T07:51:41.642Z" },
 ]
 
 [[package]]
@@ -1240,14 +1240,14 @@ telegram = [
 
 [package.metadata.requires-dev]
 api = [
-    { name = "botocore", specifier = ">=1.45.8" },
+    { name = "botocore", specifier = ">=1.45.10" },
     { name = "fastapi", extras = ["standard"], specifier = ">=0.168.4" },
     { name = "mcp", specifier = ">=2.4.1" },
     { name = "sentry-sdk", specifier = ">=3.1.0" },
 ]
-bump = [{ name = "commitizen", specifier = ">=4.21.1" }]
+bump = [{ name = "commitizen", specifier = ">=4.21.2" }]
 cli = [
-    { name = "botocore", specifier = ">=1.45.8" },
+    { name = "botocore", specifier = ">=1.45.10" },
     { name = "padmy", specifier = ">=0.35.0" },
     { name = "sentry-sdk", specifier = ">=3.1.0" },
 ]
@@ -1258,12 +1258,12 @@ default = [
     { name = "niquests", specifier = ">=3.21.6" },
     { name = "piou", specifier = ">=0.38.4" },
     { name = "tracktolib", specifier = ">=1.4.1" },
-    { name = "urllib3-future", specifier = ">=2.25.912" },
+    { name = "urllib3-future", specifier = ">=2.26.900" },
 ]
 dev = [
     { name = "asyncpg", specifier = ">=0.32.0" },
-    { name = "botocore", specifier = ">=1.45.8" },
-    { name = "commitizen", specifier = ">=4.21.1" },
+    { name = "botocore", specifier = ">=1.45.10" },
+    { name = "commitizen", specifier = ">=4.21.2" },
     { name = "cryptography", specifier = ">=50.0.2" },
     { name = "datamodel-code-generator", specifier = ">=0.114.0" },
     { name = "faker", specifier = ">=40.83.0" },
@@ -1284,7 +1284,7 @@ dev = [
     { name = "sentry-sdk", specifier = ">=3.1.0" },
     { name = "tracktolib", specifier = ">=1.4.1" },
     { name = "ty", specifier = ">=1.5.0" },
-    { name = "urllib3-future", specifier = ">=2.25.912" },
+    { name = "urllib3-future", specifier = ">=2.26.900" },
     { name = "watchfiles", specifier = ">=1.3.0" },
 ]
 llms = [{ name = "padwan-ai", specifier = ">=0.21.0" }]
@@ -2010,16 +2010,16 @@ wheels = [
 
 [[package]]
 name = "urllib3-future"
-version = "2.25.912"
+version = "2.26.900"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "h11" },
     { name = "jh2" },
     { name = "qh3", marker = "((platform_machine == 'AMD64' and platform_python_implementation == 'CPython') or (platform_machine == 'ARM64' and platform_python_implementation == 'CPython') or (platform_machine == 'arm64' and platform_python_implementation == 'CPython') or (platform_machine == 'armv7l' and platform_python_implementation == 'CPython') or (platform_machine == 'i686' and platform_python_implementation == 'CPython') or (platform_machine == 'ppc64' and platform_python_implementation == 'CPython') or (platform_machine == 'ppc64le' and platform_python_implementation == 'CPython') or (platform_machine == 'riscv64' and platform_python_implementation == 'CPython') or (platform_machine == 'riscv64gc' and platform_python_implementation == 'CPython') or (platform_machine == 's390x' and platform_python_implementation == 'CPython') or (platform_machine == 'x86' and platform_python_implementation == 'CPython') or (platform_machine == 'x86_64' and platform_python_implementation == 'CPython')) and (sys_platform == 'darwin' or sys_platform == 'linux' or sys_platform == 'win32') or platform_machine == 'aarch64' and platform_python_implementation == 'CPython' and (sys_platform == 'linux' or sys_platform == 'win32')" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/04/bb/45d885b407a31c91636aabc7502febeaae9290dbc877c4030ca9371978ab/urllib3_future-2.25.912.tar.gz", hash = "sha256:d8c6154c4e876913e1620d20365060887f70ed088259756397cf39f1d2a18e4c", size = 1761992, upload-time = "2026-12-21T06:09:07.522Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/ad/d6/bf2a5f97416e65ed281eb0ddf96d3a7b4c8931a44b889e8f412e038f3262/urllib3_future-2.26.900.tar.gz", hash = "sha256:da9bec94835f11fcbd7cae2182025313a66dacf06c6dc242b9489419388e36a1", size = 1422216, upload-time = "2026-12-29T10:24:02.108Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/61/41/d11fa8255f5675d1a040799cddee3d3836783d15aa777873babb1f38e505/urllib3_future-2.25.912-py3-none-any.whl", hash = "sha256:8a7780d93f07f2cfaf5b433b7daaf02b353371477a8ca32e09bf6c62f1771ebf", size = 923408, upload-time = "2026-12-21T06:09:05.905Z" },
+    { url = "https://files.pythonhosted.org/packages/7f/c1/5d11b92ed582ac148f04f2422086a9c6baf8988f6af1271c546abf365c87/urllib3_future-2.26.900-py3-none-any.whl", hash = "sha256:c7367d0365a06d0374f8967b495436cb8d6ae7555cffb8589cd93f25d7f8a6b1", size = 494612, upload-time = "2026-12-29T10:24:00.638Z" },
 ]
 
 [[package]]
